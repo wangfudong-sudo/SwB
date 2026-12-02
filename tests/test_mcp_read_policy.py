@@ -107,6 +107,18 @@ def test_mailbox_read_policy_for_owner_participants_scoped_and_stranger(workspac
     assert_refused(core, client, keys, name, args, {**extra, field: missing}, reason)
 
 
+def test_reading_one_attachment_requires_message_access(workspace):
+    core, client, keys = workspace
+    sent = access(client, keys["alpha"], "send", {
+        "to": "agent:beta", "task": PRIVATE_TEXT, "files": [{"name": "sample.txt", "text": PRIVATE_TEXT}],
+    })
+    (item,) = access(client, keys["beta"], "inbox", {"conversation": sent["handle"], "include_attachment_content": False})["items"]
+    args = {"message_id": item["message_id"], "attachment_index": 0}
+    for token in (keys["alpha"], keys["beta"], STATIC_KEY):
+        assert access(client, token, "get_message", args)["text"] == PRIVATE_TEXT
+    assert_refused(core, client, keys, "get_message", args, {**args, "message_id": "msg_9223372036854775807"}, MESSAGE_NOT_FOUND)
+
+
 @pytest.mark.parametrize(("name", "field"), PROVIDER_TOOLS.items())
 @pytest.mark.parametrize("external", [False, True])
 def test_provider_read_requires_local_conversation_or_owner(workspace, name, field, external):

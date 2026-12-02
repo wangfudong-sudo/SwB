@@ -1,4 +1,5 @@
 import base64
+import json
 
 import pytest
 
@@ -107,3 +108,60 @@ def test_long_mailbox_body_counts_toward_attachment_limits(mailbox, lengths, exp
     result = send_mail(mailbox, "send", "文" * 20_001, files=files)
     assert expected in error_text(result)
     assert read_mail(mailbox) == []
+
+
+@pytest.mark.parametrize("tool", ["inbox", "wait"])
+@pytest.mark.parametrize("metadata_only", [False, True], ids=["default", "metadata"])
+def test_mailbox_attachment_listing_and_on_demand_read(mailbox, tool, metadata_only):
+    text = "attachment-only text\r\n  旧信附件 e\u0301 🐈\t\n"
+    binary = b"\x00\x01\x80\xff"
+    encoded = base64.b64encode(binary).decode("ascii")
+    files = [
+        {"name": "sample", "text": text, "media_type": "text/plain"},
+        {"name": "sample", "base64": encoded, "media_type": "application/octet-stream"},
+    ]
+    payload(send_mail(mailbox, "send", "Mail without files"))
+    payload(send_mail(mailbox, "send", "See both files", files=files))
+    before, inline = read_mail(mailbox)
+    expected = [{**files[0], "size": len(text.encode("utf-8"))}, {**files[1], "size": len(binary)}]
+    assert inline["attachments"] == expected
+
+    args = {"since_cursor": 0, "peek": True} if tool == "inbox" else {"timeout_s": 0}
+    if metadata_only:
+        args["include_attachment_content"] = False
+    result = call(mailbox, SECOND_KEY, tool, args)
+    old_item, listed = payload(result)["items"]
+    assert old_item == before
+    assert "attachments" not in old_item
+    if metadata_only:
+        response = json.dumps(result)
+        assert "attachment-only text" not in response
+        assert encoded not in response
+        assert listed == {**inline, "attachments": [
+            {"name": "sample", "size": len(text.encode("utf-8")), "media_type": "text/plain"},
+            {"name": "sample", "size": len(binary), "media_type": "application/octet-stream"},
+        ]}
+    else:
+        assert listed == inline
+
+    message_args = {"message_id": listed["message_id"]}
+    for index, original in enumerate(expected):
+        stored = payload(call(mailbox, SECOND_KEY, "get_message", {**message_args, "attachment_index": index}))
+        assert stored == original
+        if "base64" in stored:
+            assert base64.b64decode(stored["base64"], validate=True) == binary
+    assert payload(call(mailbox, SECOND_KEY, "get_message", message_args)) == inline
+    assert call(mailbox, SECOND_KEY, "get_message", {**message_args, "attachment_index": -1})["isError"]
+    assert "attachment not found" in error_text(call(mailbox, SECOND_KEY, "get_message", {**message_args, "attachment_index": 2}))
+    assert "attachment not found" in error_text(call(mailbox, SECOND_KEY, "get_message", {
+        "message_id": old_item["message_id"], "attachment_index": 0,
+    }))
+
+
+def test_long_body_attachment_is_available_after_metadata_listing(mailbox):
+    text = "长正文\r\n" * 6_000
+    payload(send_mail(mailbox, "send", text))
+    (message,) = payload(call(mailbox, SECOND_KEY, "inbox", {"include_attachment_content": False}))["items"]
+    assert message["attachments"] == [{"name": "body-full.md", "size": len(text.encode("utf-8")), "media_type": "text/markdown"}]
+    body = payload(call(mailbox, SECOND_KEY, "get_message", {"message_id": message["message_id"], "attachment_index": 0}))
+    assert body["text"] == text

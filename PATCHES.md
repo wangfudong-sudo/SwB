@@ -22,13 +22,26 @@
 
 `src/switchboard/core.py` 在入库前把全文附件与用户附件一起校验。它计入单文件、附件数量和总字符数上限，超限由投递工具返回具体错误。`tests/test_mailbox_attachments.py` 覆盖三种写入入口、正文边界、命名冲突及合并计数。
 
+## 附件按需读取
+
+`inbox` 和 `wait` 默认仍内联附件。传 `include_attachment_content: false` 后，每条消息的 `attachments` 只返回已有的 `name`、`size`、`media_type`，保留附件顺序。`size` 是 UTF-8 文本或 Base64 解码后的字节数。
+
+从同一条消息取 `message_id`，用 `get_message` 的可选 `attachment_index` 参数读取一个附件。序号从 0 开始，与列表顺序一致，即使附件重名也能按各自的序号读取。返回值等于原内联的单个附件对象。省略序号仍读取整条消息。超出序号范围或附件没有已存内容时返回 `attachment not found`。
+
+```json
+{"name":"inbox","arguments":{"include_attachment_content":false,"peek":true}}
+{"name":"get_message","arguments":{"message_id":"msg_123","attachment_index":0}}
+```
+
+列表读取在 `src/switchboard/inbox.py` 按参数选取附件字段。`src/switchboard/blocks/mcp/kit.py` 和 `src/switchboard/blocks/mcp/events.py` 暴露可选参数，按需读取沿用 `get_message` 的会话权限与项目范围检查。
+
 ## 回归验证
 
 在仓库根目录运行以下两条命令。
 
 ```sh
 uv sync --extra test --group dev --locked
-uv run --no-sync pytest -q tests/test_auth.py tests/test_mailbox_attachments.py
+uv run --no-sync pytest -q tests/test_auth.py tests/test_mailbox_attachments.py tests/test_mcp_read_policy.py
 ```
 
 ## 在 Mac 上回滚到原官方安装

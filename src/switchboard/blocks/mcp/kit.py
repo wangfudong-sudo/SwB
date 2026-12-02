@@ -236,12 +236,13 @@ class Kit:
         return out
 
     async def wait(self, p: "Principal", *, handle: str | None, timeout_s: float | None, project: str | None, block: str | None = None,
-                   owner_facing: bool = False) -> dict[str, Any]:
+                   owner_facing: bool = False, include_attachment_content: bool = True) -> dict[str, Any]:
         handle = handle.strip() if handle else None
         h = self.core.inbox.handle(handle) if handle else None
         owner, reader = self.inbox_reader(p, h)
         got = await self.core.inbox.wait(owner=owner, reader=reader, handle=handle, timeout=self.wait_caps.clamp(p.source, timeout_s),
-                                         project=project, destination=block, scopes=p.scopes, owner_digests=p.is_unrestricted_owner)
+                                         project=project, destination=block, scopes=p.scopes, owner_digests=p.is_unrestricted_owner,
+                                         include_attachment_content=include_attachment_content)
         if handle:
             h = self.core.inbox.handle(handle)
             h = h if h and (p.is_unrestricted_owner or self.core.inbox.participant(h, p.source)) else None
@@ -251,11 +252,12 @@ class Kit:
         return got
 
     def inbox(self, p: "Principal", *, since_cursor: int | None, handle: str | None, limit: int, project: str | None, block: str | None = None,
-              peek: bool = False) -> dict[str, Any]:
+              peek: bool = False, include_attachment_content: bool = True) -> dict[str, Any]:
         handle = handle.strip() if handle else None
         owner, reader = self.inbox_reader(p, self.core.inbox.handle(handle) if handle else None)
         out = self.core.inbox.read(owner=owner, reader=reader, handle=handle, since=since_cursor, limit=limit, advance=not peek,
-                                   project=project, destination=block, scopes=p.scopes, owner_digests=p.is_unrestricted_owner)
+                                   project=project, destination=block, scopes=p.scopes, owner_digests=p.is_unrestricted_owner,
+                                   include_attachment_content=include_attachment_content)
         senders = [block] if block else [n for n, b in self.core.blocks.items() if b.verb("send") is not None]
         open_ = [h for name in senders for h in self.core.inbox.handles(owner=p.source, destination=name, open_only=True,
                                                                       project=project, scopes=p.scopes, limit=20)]
@@ -337,14 +339,18 @@ class Kit:
         )
         async def wait(ctx: Context, conversation: str | None = None, timeout_s: Annotated[float | None, Field(ge=0)] = None, project: ProjectArg = None,
                        block: str | None = None,
-                       owner_facing: Annotated[bool, Field(description="Set true while you are speaking with the owner.")] = False) -> dict[str, Any]:
-            return await kit.wait(kit.who(ctx), handle=conversation, timeout_s=timeout_s, project=project, block=block, owner_facing=owner_facing)
+                       owner_facing: Annotated[bool, Field(description="Set true while you are speaking with the owner.")] = False,
+                       include_attachment_content: Annotated[bool, Field(description="Set false for attachment metadata only. Use get_message to fetch a file by index.")] = True) -> dict[str, Any]:
+            return await kit.wait(kit.who(ctx), handle=conversation, timeout_s=timeout_s, project=project, block=block, owner_facing=owner_facing,
+                                  include_attachment_content=include_attachment_content)
 
         @mcp.tool(title="Your inbox", description="Read SwB messages, Watch digests and open conversations for your agent. Omit since_cursor to read from your last position. Set peek to true to read without moving your position, then call inbox_ack. Messages give their sender and trust. Replies give the original conversation in in_reply_to. Filter by conversation, project or block. Use reply with the message handle.", annotations=READ)
         async def inbox(ctx: Context, since_cursor: int | None = None, conversation: str | None = None, limit: Annotated[int, Field(ge=1, le=50)] = 50,
                         project: ProjectArg = None, block: str | None = None,
-                        peek: Annotated[bool, Field(description="true reads without moving your position")] = False) -> dict[str, Any]:
-            return kit.inbox(kit.who(ctx), since_cursor=since_cursor, handle=conversation, limit=limit, project=project, block=block, peek=peek)
+                        peek: Annotated[bool, Field(description="true reads without moving your position")] = False,
+                        include_attachment_content: Annotated[bool, Field(description="Set false for attachment metadata only. Use get_message to fetch a file by index.")] = True) -> dict[str, Any]:
+            return kit.inbox(kit.who(ctx), since_cursor=since_cursor, handle=conversation, limit=limit, project=project, block=block, peek=peek,
+                             include_attachment_content=include_attachment_content)
 
         @mcp.tool(title="Mark inbox items read", description="Move your inbox position to cursor after you handle the items that inbox returned with peek set to true. Items up to cursor count as read.", annotations=WRITE_IDEMPOTENT)
         async def inbox_ack(ctx: Context, cursor: Annotated[int, Field(ge=1, description="The highest item cursor you handled")]) -> dict[str, Any]:
