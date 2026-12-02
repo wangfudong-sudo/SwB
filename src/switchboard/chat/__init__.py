@@ -341,7 +341,8 @@ class ChatBlock(Block):
     def _drop(self, msg: Incoming, reason: ChatDrop) -> None:
         self.core.modes.chat_drop(self.name, msg.space, msg.mode_channel or msg.thread or msg.channel, reason, dm=msg.dm)
 
-    async def ingest(self, msg: Incoming) -> dict[str, Any] | None:
+    async def ingest(self, msg: Incoming, *, load_attachments: Callable[[], Awaitable[list[dict[str, Any]] | None]] | None = None,
+                     attachment_only: bool = False) -> dict[str, Any] | None:
         """Classify, dedupe, stamp trust, route and fan out one platform message. Returns the event, or None if dropped."""
         space = self.spaces.get(msg.space)
         if space is None or not msg.user:
@@ -361,6 +362,10 @@ class ChatBlock(Block):
             mode, _, actions, selected, project = policy.policy(self.name, msg.space, channel, project,
                                                                 parent=msg.channel, name=msg.channel_name, include_route=False)
             owner_work = sender_class == "owner" and addressed
+            if load_attachments is not None and not (owner_work and (msg.dm or mode == "work")):
+                if attachment_only:
+                    return None
+                load_attachments = None
             if owner_work and mode != "work":
                 selected = space.default_target
             route = policy.project_route(self.name, project) if not selected else None
@@ -415,6 +420,13 @@ class ChatBlock(Block):
             target = {"address": slug, "block": route.block, "kind": route.kind, "id": route.id}
         if target is None and slug and slug.startswith("agent:") and (agent := slug.removeprefix("agent:")) in self.core.known_agents():
             target = {"address": slug, "block": "agent", "kind": "agent", "id": agent}
+        agents = {a for a, labels in self.grants.items() if "*" in labels or msg.space in labels}
+        if load_attachments is not None and not (agents or (addressed and target and target["kind"] == "agent")):
+            if attachment_only:
+                return None
+            load_attachments = None
+        if load_attachments is not None and not text.strip():
+            text = f"[{self.manifest.title} attachment]"
         place = f"#{msg.channel_name}" if msg.channel_name else msg.channel
         trust, framed = frame_sender(text, name, f"{self.platform}:{msg.user}", f"in {self.platform} {msg.space} {place}",
                                     owner=sender_class == "owner")
@@ -454,6 +466,17 @@ class ChatBlock(Block):
                 self._drop(msg, ChatDrop.CHANNEL_RESTRICTED if not channel_reaches else ChatDrop.TARGET_RESTRICTED)
             await self.note_context(space, msg, event, target)
             return event
+        if load_attachments is not None:
+            try:
+                attachments = await load_attachments()
+            except BaseException:
+                # Retry this update if intake stopped before any inbox event or Telegram notice was delivered.
+                self.core.store.x("DELETE FROM chat_events WHERE block = ? AND space = ? AND channel = ? AND message = ?",
+                                  (self.name, msg.space, msg.channel, msg.message))
+                raise
+            if attachments is None:
+                return None
+            event["attachments"] = attachments
         if addressed and target is None:
             self._drop(msg, chat_target_drop("work", bool(slug)))
         if addressed and target is not None and (explicit or not (sticky and sticky["target"])):
@@ -462,7 +485,6 @@ class ChatBlock(Block):
         if addressed:
             with contextlib.suppress(Exception):
                 await self.ack(msg)
-        agents = {a for a, labels in self.grants.items() if "*" in labels or msg.space in labels}
         if target is not None and target["kind"] == "agent" and addressed:
             if routed:
                 agents.discard(target["id"])
@@ -563,6 +585,10 @@ class ChatBlock(Block):
                 kw["handle_meta"]["boundary"] = mode["project"]
         if route_project:
             kw["project"] = route_project
+            if target["kind"] == "agent" and event.get("attachments"):
+                route = self.core.modes.project_route(self.name, route_project)
+                if route is not None and route.block == "agent":
+                    kw["files"] = event["attachments"]
         elif target["kind"] == "project":
             kw["project"] = target["id"]
         else:

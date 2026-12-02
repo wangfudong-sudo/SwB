@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -14,6 +15,12 @@ class TelegramError(BlockError):
     def __init__(self, method: str, reason: str, *, code: int | None = None, retry_after: int | None = None):
         super().__init__(f"Telegram {method}: {reason}")
         self.code, self.retry_after = code, retry_after
+
+
+class TelegramFileTooLarge(TelegramError):
+    def __init__(self, size: int, *, partial: bool = False):
+        super().__init__("download", "file exceeds the attachment limit")
+        self.size, self.partial = size, partial
 
 
 class BotAPI:
@@ -68,3 +75,45 @@ class BotAPI:
 
     async def multipart(self, token: str, method: str, *, data: dict[str, str], files: dict[str, tuple[str, bytes, str]]) -> Any:
         return await self._request(token, method, data=data, files=files)
+
+    async def download(self, token: str, file_id: str, *, size: int | None, limit: int) -> bytes:
+        if size is not None and size > limit:
+            raise TelegramFileTooLarge(size)
+        if not file_id:
+            raise TelegramError("getFile", "missing file ID")
+        file = await self.call(token, "getFile", retry=False, file_id=file_id)
+        path = file.get("file_path") if isinstance(file, dict) else None
+        if not isinstance(path, str) or any(part in ("", ".", "..") for part in path.split("/")):
+            raise TelegramError("getFile", "invalid file path")
+        if type(known := file.get("file_size")) is int and known >= 0:
+            size = known
+            if size > limit:
+                raise TelegramFileTooLarge(size)
+
+        # Use the same bare transport as Bot API calls. Client-level logging and redirects would expose the token.
+        request = httpx.Request("GET", f"https://api.telegram.org/file/bot{token}/{quote(path, safe='/')}",
+                                headers={"Accept-Encoding": "identity"}, extensions={"timeout": httpx.Timeout(10).as_dict()})
+        data = bytearray()
+        try:
+            response = await self._transport.handle_async_request(request)
+            try:
+                if response.status_code != 200:
+                    raise TelegramError("download", f"HTTP status {response.status_code}")
+                length = response.headers.get("Content-Length", "")
+                if not response.headers.get("Content-Encoding") and len(length) <= 20 and length.isascii() and length.isdecimal():
+                    if (declared := int(length)) > limit:
+                        raise TelegramFileTooLarge(declared)
+                    if size is None:
+                        size = declared
+                async for chunk in response.aiter_bytes():
+                    received = len(data) + len(chunk)
+                    if received > limit:
+                        raise TelegramFileTooLarge(received, partial=True)
+                    data.extend(chunk)
+            finally:
+                await response.aclose()
+        except httpx.HTTPError:
+            raise TelegramError("download", "network request failed") from None
+        if size is not None and len(data) != size:
+            raise TelegramError("download", "file size did not match Telegram metadata")
+        return bytes(data)
