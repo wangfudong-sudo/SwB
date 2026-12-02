@@ -56,6 +56,57 @@ log = logging.getLogger("switchboard")
 PACK_LIMIT = 14_000
 TARGETS_TTL_S = 60.0
 
+ATTACHMENT_MAX_FILES = 10
+ATTACHMENT_MAX_FILE_CHARS = 2_000_000
+ATTACHMENT_MAX_TOTAL_CHARS = 6_000_000
+
+
+def checked_attachments(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate attachments for a mailbox message and return the list to store with it.
+    Each file carries its content inline (text, or base64 for binary) and the mailbox stores it
+    as-is, so the recipient's inbox returns it untouched. Caps keep one message from bloating
+    the store. (Rumi patch: upstream agent_send dropped the send tool's files entirely.)"""
+    import base64
+    import binascii
+
+    if len(files) > ATTACHMENT_MAX_FILES:
+        raise CoreError(f"too many attachments: {len(files)} (max {ATTACHMENT_MAX_FILES})")
+    out: list[dict[str, Any]] = []
+    total = 0
+    for f in files:
+        if not isinstance(f, dict):
+            raise CoreError("each attachment must be an object with a name and text or base64 content")
+        name = str(f.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not name:
+            raise CoreError("each attachment needs a name")
+        text, b64 = f.get("text"), f.get("base64")
+        if (text is None) == (b64 is None):
+            raise CoreError(f"attachment {name!r} needs exactly one of text or base64")
+        entry: dict[str, Any] = {"name": name}
+        if text is not None:
+            if not isinstance(text, str):
+                raise CoreError(f"attachment {name!r}: text must be a string")
+            entry["text"] = text
+            entry["size"] = len(text.encode("utf-8"))
+            total += len(text)
+        else:
+            if not isinstance(b64, str):
+                raise CoreError(f"attachment {name!r}: base64 must be a string")
+            try:
+                entry["size"] = len(base64.b64decode(b64, validate=True))
+            except (binascii.Error, ValueError) as exc:
+                raise CoreError(f"attachment {name!r}: invalid base64") from exc
+            entry["base64"] = b64
+            total += len(b64)
+        if len(entry.get("text") or entry.get("base64") or "") > ATTACHMENT_MAX_FILE_CHARS:
+            raise CoreError(f"attachment {name!r} is too large (max {ATTACHMENT_MAX_FILE_CHARS} characters of content)")
+        if f.get("media_type"):
+            entry["media_type"] = str(f["media_type"])[:100]
+        out.append(entry)
+    if total > ATTACHMENT_MAX_TOTAL_CHARS:
+        raise CoreError(f"attachments total too large (max {ATTACHMENT_MAX_TOTAL_CHARS} characters of content)")
+    return out
+
 
 class CoreError(Exception):
     pass
@@ -316,6 +367,7 @@ class Switchboard:
     async def agent_send(self, principal: Principal, *, to: str, text: str, project: str | None = None, in_reply_to: str | None = None,
                          final: bool = True, allow_self: bool = False, handle: str | None = None,
                          handle_meta: dict[str, Any] | None = None, title: str | None = None,
+                         files: list[dict[str, Any]] | None = None,
                          _reply: bool = False, dry_run: bool = False, _allow_unregistered: bool = False,
                          _session_target: str | None = None) -> dict[str, Any]:
         """Put a message in another agent's mailbox. The sender is the authenticated caller, never anything in the text.
@@ -344,6 +396,7 @@ class Switchboard:
             text = (text or "").strip()
         if not text:
             raise CoreError("text is empty")
+        attachments = checked_attachments(files) if files else None
         p = self.project(project)
         project_slug = p.slug if p else None
         if dry_run:
@@ -364,6 +417,8 @@ class Switchboard:
         title = (meta.pop("display_subject") if "display_subject" in meta else display_subject(title, text, "")) or None
         data = {"subject": delivery_subject, "text": display, "project": project_slug, "from": sender, "trust": trust,
                 **({"in_reply_to": in_reply_to, "final": final} if in_reply_to else {})}
+        if attachments:
+            data["attachments"] = attachments
         if for_owner:
             handle, recipient = self.inbox.store_owner_item(handle=handle, source=principal.source, project=project_slug, title=title,
                                                             meta=meta, kind="message", data=data)
@@ -381,7 +436,8 @@ class Switchboard:
                           outcome="ok" if recipient else "pending", target=recipient, ref=handle,
                           excerpt="" if for_owner or principal.kind == "companion" else text)
         return {"to": recipient or to, "handle": handle, "conversation": handle, "delivered": recipient is not None, "mailbox": True,
-                "project": project_slug, **({"status": PENDING_OWNER_ROUTE} if recipient is None else {})}
+                "project": project_slug, **({"status": PENDING_OWNER_ROUTE} if recipient is None else {}),
+                **({"attachments": [a["name"] for a in attachments]} if attachments else {})}
 
     def turn(self, root: str, principal: Principal) -> None:
         """Count one more turn on a mailbox conversation: a send's handle plus every forward and reply (a new send starts
@@ -750,7 +806,7 @@ class Switchboard:
             destination = addr.block
         if addr is not None and addr.block == "agent":
             out = await self.agent_send(principal, to=addr.id, text=task, project=project, handle=handle, handle_meta=handle_meta,
-                                        title=title, dry_run=dry_run)
+                                        title=title, dry_run=dry_run, files=files)
             if not dry_run:
                 out["to"] = f"agent:{out['to']}"
             return out
@@ -873,7 +929,7 @@ class Switchboard:
                             "delivered": recipient is not None, "final": final is not False,
                             **({"status": PENDING_OWNER_ROUTE} if recipient is None else {})}
                 out = await self.agent_send(principal, to=h["ref"], text=kw.get("text") or "", project=h["project"], in_reply_to=h["handle"],
-                                            final=final is not False, _reply=True)
+                                            final=final is not False, _reply=True, files=kw.get("files"))
                 if channel_mode:
                     self.modes.audit_action(principal, channel_mode, "reply")
                 return {**out,
