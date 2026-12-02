@@ -14,6 +14,14 @@
 - `src/switchboard/blocks/mcp/kit.py` 接收和传递工具参数，`src/switchboard/core.py` 验证附件并写入信箱条目。生成的 `docs/inventory.json` 记录了工具参数。`tests/test_mailbox_attachments.py` 覆盖三条投递路径、Unicode 文本和二进制读回，以及三种超限时的报错和投递结果。
 - Rebase 到 1.1.2 时，先核对上游 `v1.1.2` 的 MCP 工具签名和 `Switchboard.agent_send`。该版本的 `send` 已有 `files` 参数，agent 信箱分支仍需传入并持久化。把附件接到新版的 agent 路由、回复和旧工具入口，保留新版的收件人权限、会话和任务行为。检查旧信件和已有 `attachments` 的信件都能直接读回。
 
+## 超长正文完整保存
+
+`send`、`reply` 和旧 `agent_send` 向 agent 信箱投递时，超过 20,000 个 Unicode 字符的正文会完整保存为 Markdown 附件 `body-full.md`。以附件内容为原文，开头和末尾的空白、换行均保留。恰好 20,000 字符的正文仍按原方式内联返回。
+
+预览取正文去掉首尾空白后的前 500 个 Unicode 字符，接两个换行和 `[Full message is in body-full.md.]`。提示会使用实际附件名。如果用户附件已占用同名文件（按现有文件名清理规则取 basename，再忽略大小写比较），全文附件依次尝试 `body-full-2.md`、`body-full-3.md`，直到名字可用。预览继续经过原有信任标记处理。
+
+`src/switchboard/core.py` 在入库前把全文附件与用户附件一起校验。它计入单文件、附件数量和总字符数上限，超限由投递工具返回具体错误。`tests/test_mailbox_attachments.py` 覆盖三种写入入口、正文边界、命名冲突及合并计数。
+
 ## 回归验证
 
 在仓库根目录运行以下两条命令。
