@@ -113,8 +113,17 @@ class BearerGate:
         headers = Headers(scope=scope)
         auth = headers.get("authorization", "")
         bare = auth.strip()
+        _ws = bare.split()
+        _shape = f"words={len(_ws)} lens={[len(w) for w in _ws[:5]]} bearer_idx={next((i for i, w in enumerate(_ws) if w.lower() == chr(98)+chr(101)+chr(97)+chr(114)+chr(101)+chr(114)), -1)}"
         bearer = auth[:7].lower() == "bearer "
         token = auth[7:].strip() if bearer else (bare if bare and " " not in bare else None)
+        if token is None and bare:
+            _w = bare.split()
+            _bi = next((i for i, w in enumerate(_w) if w.lower() == chr(98)+chr(101)+chr(97)+chr(114)+chr(101)+chr(114)), -1)
+            if _bi >= 0 and _bi + 1 < len(_w):
+                token = _w[_bi + 1]
+            elif len(_w) == 2 and _w[1]:
+                token = _w[1]
         wrong_realm = not companion_api and token is not None and token.startswith(COMPANION_KEY_PREFIX)
         mcp_or_inbox = mcp or inbox_feed
         if wrong_realm and not mcp_or_inbox:
@@ -168,7 +177,7 @@ class BearerGate:
                                            target=path, detail=f"unknown or expired bearer token ({token_shape(token)}); agent {headers.get('user-agent', '-')[:80]}")
             elif auth and not token:
                 self.core.audit.record(origin="http", source="-", client=ip, destination="core", action="auth_failure", outcome="refused",
-                                       target=path, detail="Authorization header is not 'Bearer <token>'")
+                                       target=path, detail=f"Authorization header is not 'Bearer <token>'; shape: {_shape}")
             elif not auth and self._first_anonymous(ip):
                 self.core.audit.record(origin="http", source="-", client=ip, destination="core", action="auth_missing", outcome="refused",
                                        target=path, detail=f"no Authorization header (OAuth discovery, or a key that wasn't sent); agent {headers.get('user-agent', '-')[:80]}")

@@ -325,8 +325,10 @@ class Kit:
         @mcp.tool(title="Reply in a conversation", description="Send a follow-up into a conversation (its handle from send or an inbox item, or a block's id such as a thread id): answer its question, add context, redirect it, or answer a mailbox message. delivery (steer, queue, interrupt) applies where the block supports it.", annotations=SEND)
         async def reply(ctx: Context, text: str, conversation: Conversation, delivery: Literal["steer", "queue", "interrupt"] | None = None,
                         final: Annotated[bool, Field(description="false for an interim note (handed off, working on it); true for the answer")] = True,
-                        to_owner: Annotated[bool, Field(description="Route a message through the owner message rules. Use it with a forwarded Slack message or a triage conversation with notify_owner enabled.")] = False) -> dict[str, Any]:
-            return await kit.verb(ctx, "reply", conversation, text=text, delivery=delivery, final=final, to_owner=to_owner)
+                        to_owner: Annotated[bool, Field(description="Route a message through the owner message rules. Use it with a forwarded Slack message or a triage conversation with notify_owner enabled.")] = False,
+                        files: Annotated[list[FileIn] | None, Field(description="Optional files to attach")] = None) -> dict[str, Any]:
+            return await kit.verb(ctx, "reply", conversation, text=text, delivery=delivery, final=final, to_owner=to_owner,
+                                  files=[f.model_dump() for f in files] if files else None)
 
         @mcp.tool(
             title="Wait for replies",
@@ -525,7 +527,8 @@ class Kit:
         )
         async def agent_send(ctx: Context, to: Annotated[str, Field(description="The agent's name, as switchboard_status shows it")], text: str,
                              project: ProjectArg = None, in_reply_to: str | None = None, forward: str | None = None,
-                             conversation: str | None = None) -> dict[str, Any]:
+                             conversation: str | None = None,
+                             files: Annotated[list[FileIn] | None, Field(description="Optional files to attach")] = None) -> dict[str, Any]:
             if in_reply_to is not None or forward is not None:
                 raise ToolError("use reply to answer a conversation or send to forward one")
             p = kit.alias(ctx, "agent_send")
@@ -535,4 +538,5 @@ class Kit:
                 kit.need(p, kit.pscope(project))
             if p.targets is not None:
                 await kit.run(core.check_target(p, f"agent:{to.strip().lower().removeprefix('agent:')}", project))
-            return await kit.run(core.agent_send(p, to=to, text=text, project=project))
+            return await kit.run(core.agent_send(p, to=to, text=text, project=project,
+                                                 files=[f.model_dump() for f in files] if files else None))
