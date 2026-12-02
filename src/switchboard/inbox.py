@@ -406,8 +406,14 @@ class Inbox:
         return self.handle(row["handle"]) if row is not None else None
 
     @staticmethod
-    def _item(r: Any) -> dict[str, Any]:
+    def _item(r: Any, *, include_attachment_content: bool = True) -> dict[str, Any]:
         data = json.loads(r["data"])
+        if not include_attachment_content and isinstance(files := data.get("attachments"), list):
+            fields = ("name", "size", "media_type")
+            data["attachments"] = [
+                {field: file[field] for field in fields if field in file} if isinstance(file, dict) else {"name": file}
+                for file in files
+            ]
         if r["kind"] == "watch_digest":
             count = data["count"]
             block, space = data["block"], data["space"]
@@ -439,7 +445,8 @@ class Inbox:
 
     def read(self, *, owner: str | None, handle: str | None = None, since: int | None = None, destination: str | None = None,
              limit: int = 100, reader: str | None = None, advance: bool = True, project: str | None = None,
-             scopes: tuple[str, ...] | None = None, owner_digests: bool = False) -> dict[str, Any]:
+             scopes: tuple[str, ...] | None = None, owner_digests: bool = False,
+             include_attachment_content: bool = True) -> dict[str, Any]:
         """Items after since (default: the reader's last position; the reader defaults to the owner), and the cursor to pass next time.
 
         owner None reads every caller's items (the Claude Code channel does this). Each reader keeps its own cursor,
@@ -501,13 +508,14 @@ class Inbox:
                 if digests:
                     self._advance("owner", digests)
         return {
-            "items": [self._item(r) for r in rows],
+            "items": [self._item(r, include_attachment_content=include_attachment_content) for r in rows],
             "cursor": cursor,
         }
 
     async def wait(self, *, owner: str | None, handle: str | None = None, since: int | None = None, destination: str | None = None,
                    timeout: float = 20.0, reader: str | None = None, advance: bool = True, project: str | None = None,
-                   scopes: tuple[str, ...] | None = None, owner_digests: bool = False) -> dict[str, Any]:
+                   scopes: tuple[str, ...] | None = None, owner_digests: bool = False,
+                   include_attachment_content: bool = True) -> dict[str, Any]:
         """Long-poll: return as soon as something new arrives, or an empty result when the timeout runs out."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.0, timeout)
@@ -515,7 +523,8 @@ class Inbox:
         async with cond:
             while True:
                 out = self.read(owner=owner, handle=handle, since=since, destination=destination, reader=reader, advance=advance,
-                                project=project, scopes=scopes, owner_digests=owner_digests)
+                                project=project, scopes=scopes, owner_digests=owner_digests,
+                                include_attachment_content=include_attachment_content)
                 remaining = deadline - loop.time()
                 cancelled = out.get("handle_status") == "cancelled"
                 if out["items"] or cancelled or remaining <= 0:
