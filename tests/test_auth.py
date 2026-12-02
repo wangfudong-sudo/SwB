@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from starlette.testclient import TestClient
 
-from conftest import CLAUDE_CB, OWNER, PUBLIC, STATIC_KEY, authorize, base_config, call, consent, consent_csrf, error_text, new_core, payload, pkce, register, rpc, sign_in, Clock
+from conftest import CLAUDE_CB, HEADERS, OWNER, PUBLIC, STATIC_KEY, authorize, base_config, call, consent, consent_csrf, error_text, new_core, payload, pkce, register, rpc, rpc_body, sign_in, Clock
 from switchboard.agents import Agents
 from switchboard.app import create_app
 from switchboard.audit import REFUSAL_AUDIT_INTERVAL_S
@@ -34,6 +34,26 @@ def test_mcp_without_token_is_401_with_discovery_challenge(make):
     assert f'resource_metadata="{PUBLIC}/.well-known/oauth-protected-resource"' in r.headers["www-authenticate"]
     bad = rpc(c, "not-a-token", "tools/list")
     assert bad.status_code == 401 and 'error="invalid_token"' in bad.headers["www-authenticate"]
+
+
+@pytest.mark.parametrize("prefix, valid", [
+    pytest.param("x ", True, id="prefixed-valid"),
+    pytest.param("x ", False, id="prefixed-invalid"),
+    pytest.param("", True, id="standard-valid"),
+])
+def test_mcp_bearer_header_compatibility(make, prefix, valid):
+    _, client = make()
+    token = sign_in(client)["access_token"] if valid else "not-a-token"
+    request = rpc_body("tools/call", {"name": "switchboard_status", "arguments": {}})
+    response = client.post("/mcp", headers={**HEADERS, "Authorization": f"{prefix}Bearer {token}"}, content=request)
+
+    if valid:
+        assert response.status_code == 200
+        assert payload(response.json()["result"])["you"] == {"agent": "claude", "auth": "oauth", "origin": "mcp"}
+    else:
+        assert response.status_code == 401
+        assert response.json()["error"] == "invalid_token"
+        assert 'error="invalid_token"' in response.headers["www-authenticate"]
 
 
 def test_companion_keys_are_refused_outside_the_companion_api(make):
