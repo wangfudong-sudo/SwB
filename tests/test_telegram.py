@@ -1,6 +1,7 @@
 """Telegram's Bot API transport, with real chat-core routing and no network."""
 
 import asyncio
+import base64
 import html
 import json
 import logging
@@ -60,8 +61,22 @@ class FakeBotAPI:
         self.bot_id = BOT
         self.avatar_error = None
         self.webhook_url = ""
+        self.file_info = {}
+        self.file_contents = {}
 
     async def handler(self, request):
+        if request.method == "GET":
+            token, path = request.url.path.removeprefix("/file/bot").split("/", 1)
+            assert token == TOKEN and request.url.host == "api.telegram.org"
+            self.calls["download"].append(path)
+            content = self.file_contents[path]
+            if content is None:
+                raise httpx.ConnectError(f"Cannot reach {request.url}", request=request)
+            if isinstance(content, int):
+                return httpx.Response(content, text=f"Failed request {request.url}")
+            if isinstance(content, httpx.AsyncByteStream):
+                return httpx.Response(200, stream=content)
+            return httpx.Response(200, content=content)
         token, method = request.url.path.removeprefix("/bot").split("/")
         if method == "setMyProfilePhoto":
             content_type = request.headers["Content-Type"]
@@ -90,6 +105,10 @@ class FakeBotAPI:
             if isinstance(updates, httpx.Response):
                 return updates
             result = [u for u in updates if u["update_id"] >= args["offset"]]
+        elif method == "getFile":
+            result = self.file_info.get(args["file_id"])
+            if result is None:
+                return httpx.Response(400, json={"ok": False, "description": f"Failed request {request.url}"})
         elif method == "sendMessage":
             self.send_times.append(time.monotonic())
             if self.send_errors:
@@ -107,6 +126,12 @@ class FakeBotAPI:
     @property
     def last_message_id(self):
         return 9000 + len(self.calls["sendMessage"])
+
+    def add_file(self, file_id, path, content):
+        self.file_info[file_id] = {"file_path": path}
+        if isinstance(content, bytes):
+            self.file_info[file_id]["file_size"] = len(content)
+        self.file_contents[path] = content
 
     async def deliver(self, *updates):
         before = await until(lambda: len(self.calls["getUpdates"]))
@@ -287,6 +312,209 @@ def test_dm_space_seen_chats_and_bot_self_filter(run):
                                                {"id": UNKNOWN, "title": "Example group", "type": "supergroup"}]
         c.portal.call(bot.deliver, *(update(i, chat=-1000000 - i, mention=True) for i in range(20, 44)))
         assert [seen["id"] for seen in block.setup()["seen_chats"]] == [-1000000 - i for i in range(43, 23, -1)]
+
+
+def file_spaces(mode="work"):
+    return {
+        "group": {"owner_ids": [OWNER_ID], "chats": [GROUP], "mode": mode, "default_target": "agent:claude"},
+        "dm": {"owner_ids": [OWNER_ID], "default_target": "agent:claude"},
+    }
+
+
+def document(file_id="doc", **fields):
+    return {"file_id": file_id, "file_name": "notes.txt", "mime_type": "text/plain", **fields}
+
+
+def captioned_file(update_id, **fields):
+    return update(update_id, text=None, caption=f"@{BOT_NAME} Read the file 🐈",
+                  caption_entities=[{"type": "mention", "offset": 0, "length": len(BOT_NAME) + 1}], **fields)
+
+
+def list_telegram(client):
+    return payload(call(client, STATIC_KEY, "inbox", {"block": "telegram", "since_cursor": 0, "peek": True}))["items"]
+
+
+def test_document_attachment_keeps_caption_and_deduplicates_messages(run, caplog):
+    caplog.set_level(logging.DEBUG)
+    bot = FakeBotAPI()
+    data = "一行\r\n附件\n".encode()
+    bot.add_file("doc", "documents/file_42.txt", data)
+    with run(bot=bot, spaces=file_spaces()) as (core, c, _, _, _):
+        message = captioned_file(80, topic=42, document=document(file_size=len(data)))
+        c.portal.call(bot.deliver, message, message, {**message, "update_id": 81})
+        c.portal.call(bot.deliver, message)
+        [event] = list_telegram(c)
+        assert (event["kind"], event["text"], event["target"], event["chat_kind"]) == (
+            "telegram_event", "Read the file 🐈", "agent:claude", "mention",
+        )
+        assert event["attachments"] == [{"name": "notes.txt", "size": len(data), "media_type": "text/plain",
+                                         "base64": base64.b64encode(data).decode()}]
+        assert bot.calls["getFile"] == [{"file_id": "doc"}]
+        assert bot.calls["download"] == ["documents/file_42.txt"]
+        assert [reaction["message_id"] for reaction in bot.calls["setMessageReaction"]] == [80]
+        assert bot.calls["getUpdates"][-1]["offset"] == 82
+        artifacts = json.dumps([event, core.audit.recent(), bot.calls["sendMessage"]])
+        assert TOKEN not in artifacts and "/file/bot" not in artifacts and "documents/file_42.txt" not in artifacts
+    assert TOKEN not in caplog.text and "/file/bot" not in caplog.text
+
+
+def test_owner_dm_accepts_a_file_without_text(run):
+    bot = FakeBotAPI()
+    data = b"\x00\x01\xff"
+    bot.add_file("doc", "documents/file_43", data)
+    with run(bot=bot, spaces=file_spaces()) as (_, c, _, _, _):
+        c.portal.call(bot.deliver, update(82, chat=OWNER_ID, kind="private", text=None,
+                                         document={"file_id": "doc"}))
+        [event] = list_telegram(c)
+        assert (event["kind"], event["chat_kind"], event["text"]) == ("telegram_event", "dm", "[Telegram attachment]")
+        [file] = event["attachments"]
+        assert file["name"] == "document-82" and file["media_type"] == "application/octet-stream"
+        assert file["size"] == len(data) and base64.b64decode(file["base64"], validate=True) == data
+
+
+def test_file_at_the_base64_limit_is_delivered(run):
+    bot = FakeBotAPI()
+    data = b"x" * 1_500_000
+    bot.add_file("doc", "documents/boundary.bin", data)
+    with run(bot=bot, spaces=file_spaces()) as (_, c, _, _, _):
+        c.portal.call(bot.deliver, captioned_file(82, document=document(file_size=len(data))))
+        [event] = list_telegram(c)
+        [file] = event["attachments"]
+        assert file["size"] == len(data) and len(file["base64"]) == 2_000_000
+        assert not bot.calls["sendMessage"]
+
+
+def test_group_photo_reply_downloads_the_largest_variant_as_jpeg(run):
+    bot = FakeBotAPI()
+    image = BytesIO()
+    Image.new("RGB", (80, 50), "navy").save(image, format="JPEG")
+    data = image.getvalue()
+    bot.add_file("large", "photos/file_44.jpg", data)
+    with run(bot=bot, spaces=file_spaces()) as (core, c, _, _, _):
+        c.portal.call(bot.deliver, update(83, text="Send a photo", mention=True))
+        [initial] = list_telegram(c)
+        result = call(c, STATIC_KEY, "reply", {"conversation": initial["handle"], "text": "Please attach it here"})
+        assert not result.get("isError"), result
+        assert payload(result)["message"] == str(bot.last_message_id)
+        c.portal.call(until, lambda: core.store.one("SELECT message FROM chat_sent"))
+        photos = [
+            {"file_id": "medium", "width": 30, "height": 20},
+            {"file_id": "large", "width": 80, "height": 50, "file_size": len(data)},
+            {"file_id": "small", "width": 10, "height": 10},
+        ]
+        c.portal.call(bot.deliver, update(84, text=None, reply=bot.last_message_id, photo=photos))
+        _, event = list_telegram(c)
+        assert (event["chat_kind"], event["target"], event["from"]["root"], event["text"]) == (
+            "reply", "claude", "83", "[Telegram attachment]",
+        )
+        [file] = event["attachments"]
+        assert file["name"] == "photo-84.jpg" and file["media_type"] == "image/jpeg" and file["size"] == len(data)
+        assert base64.b64decode(file["base64"], validate=True) == data
+        assert bot.calls["getFile"] == [{"file_id": "large"}]
+        assert bot.calls["download"] == ["photos/file_44.jpg"]
+
+
+class OversizedStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"x" * 1_500_000
+        yield b"x"
+        pytest.fail("oversized download was not stopped")
+
+
+@pytest.mark.parametrize("size_source", ["message", "getFile", "stream"])
+def test_oversized_file_replies_in_the_original_topic_without_delivery(run, size_source):
+    bot = FakeBotAPI()
+    known = {"file_size": 1_500_001} if size_source == "message" else {}
+    bot.add_file("doc", "documents/large.txt", OversizedStream())
+    if size_source == "getFile":
+        bot.file_info["doc"]["file_size"] = 1_500_001
+    with run(bot=bot, spaces=file_spaces()) as (_, c, _, _, _):
+        message = captioned_file(85, topic=42, document=document(**known))
+        c.portal.call(bot.deliver, message, message, {**message, "update_id": 86})
+        assert list_telegram(c) == []
+        assert len(bot.calls["getFile"]) == (size_source != "message")
+        assert len(bot.calls["download"]) == (size_source == "stream")
+        [notice] = bot.calls["sendMessage"]
+        size = "at least 1,500,001" if size_source == "stream" else "1,500,001"
+        assert notice["text"] == f"Could not deliver notes.txt: file size {size} bytes exceeds the limit of 1,500,000 bytes (2,000,000 Base64 characters)."
+        assert (notice["chat_id"], notice["reply_parameters"]["message_id"], notice["message_thread_id"]) == (GROUP, 85, 42)
+        assert not bot.calls["setMessageReaction"]
+
+
+@pytest.mark.parametrize("failure, reason", [
+    ("getFile", "getFile: API error 400"), ("path", "getFile: invalid file path"),
+    ("http", "download: HTTP status 404"), ("network", "download: network request failed"),
+    ("truncated", "download: file size did not match Telegram metadata"),
+])
+def test_file_download_failure_replies_without_exposing_the_url(run, caplog, failure, reason):
+    caplog.set_level(logging.DEBUG)
+    bot = FakeBotAPI()
+    if failure == "path":
+        bot.file_info["doc"] = {"file_path": f"https://example.test/file/bot{TOKEN}/unsafe"}
+    elif failure != "getFile":
+        content = {"http": 404, "network": None, "truncated": b"abc"}[failure]
+        bot.add_file("doc", "documents/file_45.txt", content)
+        if failure == "truncated":
+            bot.file_info["doc"]["file_size"] = 4
+    with run(bot=bot, spaces=file_spaces()) as (core, c, _, _, _):
+        c.portal.call(bot.deliver, captioned_file(87, topic=42, document=document()))
+        assert not list_telegram(c) and not bot.calls["setMessageReaction"]
+        [notice] = bot.calls["sendMessage"]
+        assert notice["text"] == f"Could not deliver notes.txt: download failed (Telegram {reason})."
+        assert (notice["chat_id"], notice["reply_parameters"]["message_id"], notice["message_thread_id"]) == (GROUP, 87, 42)
+        assert bot.calls["getUpdates"][-1]["offset"] == 88
+        artifacts = json.dumps([notice, core.audit.recent()]) + caplog.text
+        assert TOKEN not in artifacts and "/file/bot" not in artifacts
+
+
+def test_failed_telegram_notice_retries_the_update_without_partial_delivery(run):
+    bot = FakeBotAPI()
+    bot.add_file("doc", "documents/file_46.txt", None)
+    bot.send_errors.append((None, None))
+    with run(bot=bot, spaces=file_spaces()) as (_, c, _, _, _):
+        message = captioned_file(93, topic=42, document=document())
+        c.portal.call(bot.deliver, message)
+        assert bot.calls["getUpdates"][-1]["offset"] == 0
+        c.portal.call(bot.deliver, message)
+        assert bot.calls["getUpdates"][-1]["offset"] == 94
+        assert len(bot.calls["sendMessage"]) == 2 and bot.calls["sendMessage"][0] == bot.calls["sendMessage"][1]
+        assert not list_telegram(c) and not bot.calls["setMessageReaction"]
+
+
+def test_existing_project_mailbox_route_keeps_the_file_on_the_routed_message(run):
+    bot = FakeBotAPI()
+    data = b"routed contents"
+    bot.add_file("doc", "documents/file_47.txt", data)
+    spaces = file_spaces()
+    spaces["group"].pop("default_target")
+    spaces["group"]["project"] = "example"
+    with run(bot=bot, spaces=spaces) as (core, c, _, _, _):
+        core.projects.create(slug="example", name="Example")
+        core.routes.set(destination="agent", agent=None, project="example", target={"agent": "claude"},
+                        defaults=None, allow_override=False, note="", by="owner")
+        c.portal.call(bot.deliver, captioned_file(94, document=document()))
+        [routed] = core.inbox.read(owner="claude", since=0, advance=False)["items"]
+        assert routed["destination"] == "mailbox" and routed["project"] == "example"
+        [file] = routed["attachments"]
+        assert base64.b64decode(file["base64"], validate=True) == data
+
+
+def test_file_intake_keeps_existing_addressing_and_owner_permissions(run):
+    with run(spaces=file_spaces()) as (_, c, _, bot, _):
+        c.portal.call(bot.deliver, captioned_file(88, user=STRANGER, document=document()),
+                      update(89, text=None, document=document()),
+                      update(90, chat=STRANGER, user=STRANGER, kind="private", text=None, document=document()),
+                      captioned_file(91, chat=UNKNOWN, document=document()))
+        assert not list_telegram(c) and not bot.calls["getFile"]
+        assert all(call["text"].startswith("Add Telegram group") for call in bot.calls["sendMessage"])
+
+
+def test_owner_caption_outside_work_keeps_existing_text_only_behavior(run):
+    with run(spaces=file_spaces("off")) as (_, c, _, bot, _):
+        c.portal.call(bot.deliver, captioned_file(92, document=document()))
+        [event] = list_telegram(c)
+        assert event["text"] == "Read the file 🐈" and "attachments" not in event
+        assert not bot.calls["getFile"] and not bot.calls["sendMessage"]
 
 
 def test_mentions_use_utf16_entities_and_only_strip_a_leading_address(run):

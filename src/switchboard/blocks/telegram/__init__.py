@@ -3,31 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import html
 import json
 import logging
+import mimetypes
 import re
 from collections import deque
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 from io import BytesIO
+from pathlib import PurePosixPath
 from time import monotonic
-from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator
+from typing import Any, AsyncIterator, Iterator
 
 from PIL import Image
 
 from ...chat import RETENTION_S, ChatBlock, Incoming, Persona
 from ...chat_routing import COMMAND_DESCRIPTIONS, ChannelCaps, TransportHealth, channel_notice, problem_key
+from ...core import ATTACHMENT_MAX_FILE_CHARS, CoreError, Switchboard, checked_attachments
 from ...env import env_value
 from ...i18n import owner_locale, t
 from ...notice_title import NoticeTitle
 from .. import BlockError, Manifest
-from .api import BotAPI, TelegramError
-
-if TYPE_CHECKING:
-    from ...core import Switchboard
+from .api import BotAPI, TelegramError, TelegramFileTooLarge
 
 log = logging.getLogger("switchboard.blocks.telegram")
 COMMAND = re.compile(r"/([a-z0-9_]+)(?:@([a-z0-9_]+))?(?=\s|$)", re.I)
@@ -37,6 +38,7 @@ MAX_TEXT = 4096
 POLL_CONFLICT_RETRY_S = 36
 POLL_CONFLICT_WINDOW_S = 10 * 60
 RECEIVER_CONFLICT = "This bot already sends messages to another program. Create a new bot for SwB in BotFather."
+MAX_FILE_BYTES = ATTACHMENT_MAX_FILE_CHARS // 4 * 3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS telegram_offsets (block TEXT NOT NULL, bot INTEGER NOT NULL, next_id INTEGER NOT NULL,
   at REAL NOT NULL, PRIMARY KEY (block, bot));
@@ -97,6 +99,36 @@ def _chunks(text: str, prefix: str | None) -> Iterator[str]:
         chunk.append(escaped)
         size += len(escaped)
     yield "".join(chunk)
+
+
+@dataclass(frozen=True)
+class IncomingFile:
+    id: str
+    name: str
+    media_type: str
+    size: int | None
+
+
+def _positive_int(value: Any) -> int:
+    return value if type(value) is int and value > 0 else 0
+
+
+def _incoming_file(raw: dict[str, Any], message: int) -> IncomingFile | None:
+    if isinstance(file := raw.get("document"), dict):
+        name = file.get("file_name")
+        name = PurePosixPath(name.replace("\\", "/")).name.strip() if isinstance(name, str) else ""
+        name = name or f"document-{message}"
+        mime = file.get("mime_type")
+        if not isinstance(mime, str) or not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+", mime):
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    elif isinstance(photos := raw.get("photo"), list) and (sizes := [photo for photo in photos if isinstance(photo, dict)]):
+        file = max(sizes, key=lambda p: (_positive_int(p.get("width")) * _positive_int(p.get("height")), _positive_int(p.get("file_size"))))
+        name, mime = f"photo-{message}.jpg", "image/jpeg"
+    else:
+        return None
+    file_id = file.get("file_id")
+    size = file.get("file_size")
+    return IncomingFile(file_id if isinstance(file_id, str) else "", name, mime, size if type(size) is int and size >= 0 else None)
 
 
 class TelegramBlock(ChatBlock):
@@ -445,15 +477,21 @@ class TelegramBlock(ChatBlock):
                                   "ON CONFLICT(block, chat, topic) DO UPDATE SET name = excluded.name",
                                   (self.name, str(channel), topic, name.strip()[:128]))
         text = raw.get("text") or raw.get("caption")
-        if type(user) is not int or user <= 0 or not isinstance(text, str) or not text.strip():
+        if type(user) is not int or user <= 0:
             return
+        file = _incoming_file(raw, mid)
+        if not isinstance(text, str):
+            text = ""
+        if not text.strip() and file is None:
+            return
+        attachment_only = not text.strip()
         original = text
         forwarded = "forward_origin" in raw or "forward_date" in raw
         if forwarded:
             mention, addressed_command, raw_text = False, None, None
         else:
             entities = raw.get("entities") or raw.get("caption_entities")
-            mention, text = _address(text, entities if isinstance(entities, list) else [], bot_id, username)
+            mention, text = _address(original, entities if isinstance(entities, list) else [], bot_id, username)
             addressed_command = COMMAND.match(original.lstrip())
             raw_text = original if addressed_command else text
         topic = raw.get("message_thread_id")
@@ -477,11 +515,15 @@ class TelegramBlock(ChatBlock):
         name = " ".join(n for n in (sender.get("first_name"), sender.get("last_name")) if n) or sender.get("username")
         internal = str(channel).removeprefix("-100") if kind == "supergroup" else ""
         link = f"https://t.me/c/{internal}/{mid}" if internal.isdecimal() else None
-        await self.ingest(Incoming(space=space, channel=str(channel), message=str(mid), user=str(user), text=text, user_name=name,
-                                   channel_name=chat.get("title"), is_bot=bool(sender.get("is_bot")), mention=mention, dm=dm,
-                                   reply_to=str(reply_to) if type(reply_to) is int else None, link=link, mode_channel=mode_channel,
-                                   thread=str(topic) if mode_channel and not (addressed_command and addressed_command[1].casefold() == "swb") else None,
-                                   raw_text=raw_text, bot_handle=username, forwarded=forwarded))
+        msg = Incoming(space=space, channel=str(channel), message=str(mid), user=str(user), text=text, user_name=name,
+                       channel_name=chat.get("title"), is_bot=bool(sender.get("is_bot")), mention=mention, dm=dm,
+                       reply_to=str(reply_to) if type(reply_to) is int else None, link=link, mode_channel=mode_channel,
+                       thread=str(topic) if mode_channel and not (addressed_command and addressed_command[1].casefold() == "swb") else None,
+                       raw_text=raw_text, bot_handle=username, forwarded=forwarded)
+        if file is None:
+            await self.ingest(msg)
+        else:
+            await self.ingest(msg, load_attachments=partial(self._load_attachment, msg, file), attachment_only=attachment_only)
 
     def caps_for(self, chat: str) -> ChannelCaps:
         return replace(self.caps, reactions=self.ack_reaction is not None)
@@ -497,6 +539,24 @@ class TelegramBlock(ChatBlock):
         if token := self.token():
             await self._api.call(token, "sendChatAction", retry=False, chat_id=int(channel), action="typing",
                                  **({"message_thread_id": int(topic)} if topic else {}))
+
+    async def _load_attachment(self, msg: Incoming, file: IncomingFile) -> list[dict[str, Any]] | None:
+        token = self.token()
+        if not token or not self.token_re.fullmatch(token):
+            raise BlockError("Telegram needs a valid bot token")
+        name = file.name.replace(token, "[redacted]")
+        try:
+            data = await self._api.download(token, file.id, size=file.size, limit=MAX_FILE_BYTES)
+            return checked_attachments([{"name": name, "media_type": file.media_type, "base64": base64.b64encode(data).decode("ascii")}])
+        except TelegramFileTooLarge as exc:
+            size = f"{'at least ' if exc.partial else ''}{exc.size:,} bytes"
+            reason = f"file size {size} exceeds the limit of {MAX_FILE_BYTES:,} bytes ({ATTACHMENT_MAX_FILE_CHARS:,} Base64 characters)."
+        except TelegramError as exc:
+            reason = f"download failed ({exc})."
+        except CoreError as exc:
+            reason = str(exc)
+        await self.post(msg.space, msg.channel, f"Could not deliver {name}: {reason}", reply_to=msg.message)
+        return None
 
     def record_message(self, msg: Incoming) -> None:
         if msg.channel_name and not msg.dm:

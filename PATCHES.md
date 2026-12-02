@@ -35,6 +35,14 @@
 
 列表读取在 `src/switchboard/inbox.py` 按参数选取附件字段。`src/switchboard/blocks/mcp/kit.py` 和 `src/switchboard/blocks/mcp/events.py` 暴露可选参数，按需读取沿用 `get_message` 的会话权限与项目范围检查。
 
+## Telegram 收文件
+
+现有 Telegram 长轮询在工作群的机主寻址路径和机主私聊分支接收 `document` 与 `photo`。工作群沿用 @ 机器人或回复机器人消息的寻址规则，纯文件可通过后者投递。caption 经原有寻址逻辑处理后作为正文，无正文时使用 `[Telegram attachment]`。照片按像素面积取最大档，同面积选文件大小较大的版本，以 `image/jpeg` 保存。文档保留 Telegram 提供的文件名和媒体类型，缺失时生成文件名并按扩展名推断媒体类型。
+
+`src/switchboard/blocks/telegram/__init__.py` 解析消息并回复下载失败，`src/switchboard/blocks/telegram/api.py` 通过既有 Bot API transport 做有界下载，`src/switchboard/chat/__init__.py` 在路由与权限检查后把附件写入 `telegram_event`。现有项目路由若把目标直接送入 agent 信箱，附件也随该投递保留。Telegram 的每条文件消息选取一个文件，继续使用现有附件校验。单文件 2,000,000 个 Base64 字符等于 1,500,000 原始字节，每封最多 10 个附件，总计最多 6,000,000 个字符。已知超限会提前拒绝，大小未知时下载到超过限额即中止。超限、下载失败与长度不符均在原会话回复，论坛消息保留话题位置。失败文件不会生成信箱条目。下载地址和令牌仅由 transport 使用，信箱保存 Base64 字节和文件元数据。
+
+Rebase 到官方 1.1.2 时核对新版 Telegram 接收流程的附件能力、Owner 路由、话题与 update 去重。该版本默认关闭 Telegram 文件接收。迁移时把有界下载和附件投递接入现有轮询，并重跑 `tests/test_telegram.py` 与信箱附件回归。实机验收先比较信箱附件的 SHA-256，再检查接收 agent 能否实际看到照片。
+
 ## 回归验证
 
 在仓库根目录运行以下两条命令。
