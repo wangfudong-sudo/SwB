@@ -3701,6 +3701,7 @@
       "id": "tool:agent_send",
       "input_properties": [
         "conversation",
+        "files",
         "forward",
         "in_reply_to",
         "project",
@@ -4697,6 +4698,7 @@
       "input_properties": [
         "conversation",
         "delivery",
+        "files",
         "final",
         "text",
         "to_owner"
