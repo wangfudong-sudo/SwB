@@ -59,6 +59,22 @@ TARGETS_TTL_S = 60.0
 ATTACHMENT_MAX_FILES = 10
 ATTACHMENT_MAX_FILE_CHARS = 2_000_000
 ATTACHMENT_MAX_TOTAL_CHARS = 6_000_000
+MAILBOX_BODY_MAX_CHARS = 20_000
+MAILBOX_BODY_PREVIEW_CHARS = 500
+
+
+def _attachment_name(file: dict[str, Any]) -> str:
+    return str(file.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+
+
+def _full_body_attachment_name(files: list[dict[str, Any]]) -> str:
+    names = {_attachment_name(file).casefold() for file in files if isinstance(file, dict)}
+    name = "body-full.md"
+    suffix = 2
+    while name in names:
+        name = f"body-full-{suffix}.md"
+        suffix += 1
+    return name
 
 
 def checked_attachments(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -76,7 +92,7 @@ def checked_attachments(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for f in files:
         if not isinstance(f, dict):
             raise CoreError("each attachment must be an object with a name and text or base64 content")
-        name = str(f.get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+        name = _attachment_name(f)
         if not name:
             raise CoreError("each attachment needs a name")
         text, b64 = f.get("text"), f.get("base64")
@@ -391,11 +407,17 @@ class Switchboard:
             raise CoreError("that is you; agent_send goes to another agent")
         if _reply and original is not None and original["status"] == "cancelled":
             return {"to": to, "conversation": in_reply_to, "delivered": False, "mailbox": True, "status": "cancelled"}
-        framed = isinstance(text, FramedText)
+        raw_text = text or ""
+        framed = isinstance(raw_text, FramedText)
         if not framed:
-            text = (text or "").strip()
+            text = raw_text.strip()
         if not text:
             raise CoreError("text is empty")
+        display_text = text
+        if not framed and _session_target is None and len(raw_text) > MAILBOX_BODY_MAX_CHARS:
+            name = _full_body_attachment_name(files or [])
+            files = [*(files or []), {"name": name, "text": raw_text, "media_type": "text/markdown"}]
+            display_text = f"{text[:MAILBOX_BODY_PREVIEW_CHARS]}\n\n[Full message is in {name}.]"
         attachments = checked_attachments(files) if files else None
         p = self.project(project)
         project_slug = p.slug if p else None
@@ -408,7 +430,7 @@ class Switchboard:
         if root is not None:
             self.turn(root, principal)
         label = self.agents.label(principal.source)
-        trust, display = frame_sender(text if framed else text[:20_000], label, principal.source, owner=principal.trust == "owner")
+        trust, display = frame_sender(display_text, label, principal.source, owner=principal.trust == "owner")
         sender = {"kind": "agent", "agent": principal.source, "label": label,
                   "auth": principal.kind, "client_id": principal.client_id, "origin": principal.origin,
                   "trust": trust}
