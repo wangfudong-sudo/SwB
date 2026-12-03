@@ -2995,6 +2995,62 @@
       "label": "visibility.resources"
     },
     {
+      "icon": null,
+      "id": "config_key:webhooks",
+      "key": "webhooks",
+      "kind": "config_key",
+      "label": "webhooks"
+    },
+    {
+      "icon": null,
+      "id": "config_key:webhooks.enabled",
+      "key": "webhooks.enabled",
+      "kind": "config_key",
+      "label": "webhooks.enabled"
+    },
+    {
+      "icon": null,
+      "id": "config_key:webhooks.subscriptions",
+      "key": "webhooks.subscriptions",
+      "kind": "config_key",
+      "label": "webhooks.subscriptions"
+    },
+    {
+      "icon": null,
+      "id": "config_key:webhooks.subscriptions.*.agents",
+      "key": "webhooks.subscriptions.*.agents",
+      "kind": "config_key",
+      "label": "webhooks.subscriptions.*.agents"
+    },
+    {
+      "icon": null,
+      "id": "config_key:webhooks.subscriptions.*.events",
+      "key": "webhooks.subscriptions.*.events",
+      "kind": "config_key",
+      "label": "webhooks.subscriptions.*.events"
+    },
+    {
+      "icon": null,
+      "id": "config_key:webhooks.subscriptions.*.name",
+      "key": "webhooks.subscriptions.*.name",
+      "kind": "config_key",
+      "label": "webhooks.subscriptions.*.name"
+    },
+    {
+      "icon": null,
+      "id": "config_key:webhooks.subscriptions.*.secret",
+      "key": "webhooks.subscriptions.*.secret",
+      "kind": "config_key",
+      "label": "webhooks.subscriptions.*.secret"
+    },
+    {
+      "icon": null,
+      "id": "config_key:webhooks.subscriptions.*.url",
+      "key": "webhooks.subscriptions.*.url",
+      "kind": "config_key",
+      "label": "webhooks.subscriptions.*.url"
+    },
+    {
       "category": "channel_mode",
       "icon": null,
       "id": "mode:assist",

@@ -9,6 +9,7 @@ import aiohttp
 from yarl import URL
 
 from .. import Action, Address, Block, BlockError, Call, Manifest, TargetKind
+from .._routine_http import post_json
 from .._routine_retry import POST_ATTEMPTS, http_failure, retry_delay
 from ...agents import PRESETS
 from ...audit import iso
@@ -274,6 +275,10 @@ class GrokRoutineBlock(Block):
                         **({"project": project} if project else {})})
         return out
 
+    def routine_webhook_urls(self) -> tuple[str, ...]:
+        return tuple(url for routine in self.routines().values()
+                     if (url := self.core.secret(routine["url_env"])) and valid_webhook_url(url))
+
     async def targets(self) -> list[dict[str, Any]]:
         return self.routine_targets()
 
@@ -406,8 +411,7 @@ class GrokRoutineBlock(Block):
     async def _post(self, url: str, body: bytes, headers: dict[str, str]) -> tuple[int, str | None]:
         if self.http is None:
             self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10), cookie_jar=aiohttp.DummyCookieJar())
-        async with self.http.post(URL(url, encoded=True), headers=headers, data=body, allow_redirects=False) as response:
-            return response.status, response.headers.get("Retry-After")
+        return await post_json(self.http, URL(url, encoded=True), body, headers)
 
     async def aclose(self) -> None:
         if self.http is not None:

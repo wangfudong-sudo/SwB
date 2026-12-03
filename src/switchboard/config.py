@@ -212,6 +212,7 @@ class Config:
     agents: dict[str, Any] | None = None
     targets: dict[str, Any] = field(default_factory=dict)
     routes: list[dict[str, Any]] = field(default_factory=list)
+    webhooks: object = field(default=None, repr=False)
     visibility: dict[str, Any] = field(default_factory=dict)
     modes: ModeConfig | None = None
     updates: UpdateConfig = UpdateConfig()
@@ -630,6 +631,7 @@ def load_config(path: str | Path | None = None, env: Mapping[str, str] | None = 
         agents=dict(v2["agents"]) if isinstance(v2.get("agents"), dict) else None,
         targets=dict(v2.get("targets") or {}),
         routes=[dict(r) for r in v2.get("routes") or [] if isinstance(r, dict)],
+        webhooks=raw.get("webhooks"),
         version=version,
         env=env,
     )
