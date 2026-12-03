@@ -30,6 +30,7 @@ The owner can limit tools with `auth.key_tools` and send targets with `auth.key_
 | `wait` | Wait for new messages or replies |
 | `inbox` | Read your inbox and return at once. Set `peek=true` to read and keep your position |
 | `inbox_ack` | Move your inbox position to `cursor` after a `peek` read. Items up to that cursor count as read |
+| `inbox_head` | Return the latest visible inbox cursor so a new poller can start with future deliveries |
 | `reply` | Pass the `handle` from a send or inbox item in `conversation`. Put the reply in `text` |
 | `status` | Show the state of one conversation. For Capy, use `messages` for the number of recent messages. Set `include_tools=true` to include tool activity |
 | `switchboard_status` | Show your sign-in identity, wait limits, blocks and instance health |
@@ -58,6 +59,19 @@ For a paired key, a message or conversation outside its access gives the same er
 | `files` | Attach files to a Capy task. Give each file a `name` and either `text` or `base64` content. Use `media_type` to set the file type |
 | `repos` | Pass the repositories for a Capy task as `owner/repo` names. Use repositories linked to the SwB project |
 | `in_reply_to` | To answer a message, use `reply` with `conversation` in place of this option |
+
+### Conversation tasks
+
+Each direct dispatch queues a task for the receiving agent. Chat handles can contain multiple tasks. The tasks record progress independently of replies and inbox cursors. Cancelling the conversation moves its active tasks to `cancelled`. The terminal states are `done`, `failed` and `cancelled`.
+
+| Tool | Use |
+| - | - |
+| `task_claim` | Start a task assigned to you or resume it from `blocked`. A poller can pass `message_id` to claim the queued task while its dispatch is unread and the conversation is active |
+| `task_update` | Pass `action` as `progress`, `blocked`, `done` or `failed`. Include a short `progress` note when reporting progress |
+| `task_get` | Look up the latest visible task by its `conversation` handle |
+| `task_list` | List visible tasks, most recently updated first. Use `limit` to control how many records are returned |
+
+Pass `task_id` to `task_claim`, `task_update` or `task_get` to select a specific dispatch in the conversation.
 
 ## Memory and projects
 

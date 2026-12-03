@@ -166,7 +166,7 @@ class LimitedServer(MCPServer):
             self._audit_refusal(p, tool.name if tool else None, refusal.reason)
             refusal.audited = True
             raise ToolError(str(refusal)) from refusal
-        if role and p is not None and name not in ("wait", "inbox", "capy_wait", "capy_inbox", "slack_wait"):
+        if role and p is not None and name not in ("wait", "inbox", "capy_wait", "capy_inbox", "slack_wait", "task_claim", "task_update"):
             self._check_mode(p, name, arguments)
         if p is not None and tool is not None:
             self.modes.core.owner_delivery.record_activity(p)

@@ -11,7 +11,8 @@ CORE = {"memory_write", "memory_search", "memory_read", "memory_list", "memory_d
         "memory_history", "memory_restore", "memory_summary", "memory_sync", "memory_settings",
         "memory_export", "memory_import", "memory_backup_status", "memory_backup_configure",
         "memory_backup_now", "memory_backup_restore"}
-GENERIC = {"send", "reply", "wait", "inbox", "get_message", "status", "result", "cancel", "targets", "connect", "connect_code", "connect_list", "connect_revoke", "visibility_list", "visibility_set", "login_link"}
+GENERIC = {"send", "reply", "wait", "inbox", "inbox_head", "get_message", "status", "result", "cancel", "targets", "connect", "connect_code",
+           "connect_list", "connect_revoke", "visibility_list", "visibility_set", "login_link", "task_claim", "task_update", "task_get", "task_list"}
 COMPANION = {"companion_code", "companion_list", "companion_invoke", "companion_revoke"}
 CAPY = {"capy_delegate", "capy_wait", "capy_inbox", "capy_status", "capy_list", "capy_reply", "capy_result", "capy_captain_digest", "capy_captains", "capy_cancel"}
 WEBHOOK = {"webhook_create", "webhook_list", "webhook_rotate", "webhook_revoke", "webhook_test"}
@@ -49,10 +50,11 @@ def test_annotations_mark_reads_and_writes(make):
     t = tools(c)
     for name in ("memory_search", "memory_read", "memory_list", "capy_status", "capy_result", "capy_list", "capy_captain_digest", "context_pack",
                  "switchboard_status", "routes_list", "routes_resolve", "capy_wait", "capy_inbox", "get_message", "modes_status",
-                 "memory_view", "memory_history", "memory_summary"):
+                 "memory_view", "memory_history", "memory_summary", "inbox_head", "task_get", "task_list"):
         assert t[name]["annotations"]["readOnlyHint"] is True, name
     for name in ("memory_write", "memory_delete", "capy_delegate", "capy_reply", "routes_set", "routes_remove", "connect", "space_mode",
-                 "memory_create", "memory_str_replace", "memory_insert", "memory_rename", "memory_restore", "memory_sync", "memory_settings"):
+                 "memory_create", "memory_str_replace", "memory_insert", "memory_rename", "memory_restore", "memory_sync", "memory_settings",
+                 "task_claim", "task_update"):
         assert t[name]["annotations"]["readOnlyHint"] is False, name
     assert t["memory_delete"]["annotations"]["destructiveHint"] is True
     for name in ("memory_rename", "memory_restore"):
