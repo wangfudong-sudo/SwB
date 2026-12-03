@@ -301,6 +301,7 @@
   "page:/routines/claim/owner/{registration}": "docs/en/credentials.mdx",
   "page:/routines/claim/{code}": "docs/en/credentials.mdx",
   "page:/settings": "docs/en/first-run.mdx",
+  "page:/tasks": "docs/en/first-run.mdx",
   "page:/tokens": "docs/en/first-run.mdx",
   "prompt:setup-capy-captain": "docs/en/connect.mdx",
   "prompt:setup-chatgpt": "docs/en/connect.mdx",

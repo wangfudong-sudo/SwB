@@ -24,7 +24,7 @@ from .api_write import WRITE_ROUTES
 from .sessions import login_redirect
 
 APP_DIST = Path(__file__).with_name("static") / "app"
-APP_SECTIONS = ("agents", "tokens", "inbox", "memory", "audit", "settings", "about", "connections")
+APP_SECTIONS = ("agents", "tokens", "inbox", "tasks", "memory", "audit", "settings", "about", "connections")
 SPA_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (

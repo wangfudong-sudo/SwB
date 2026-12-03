@@ -119,7 +119,7 @@ test("Wide inbox keeps the list beside details and restores URL filters", async 
   await expect(slack).toBeVisible()
 
   await slack.click()
-  await expect(page.getByText("Draft the agenda for our planning meeting.")).toBeVisible()
+  await expect(page.getByRole("list", { name: "Messages", exact: true }).getByText("Draft the agenda for our planning meeting.")).toBeVisible()
   expect(new URL(page.url()).pathname).toBe("/inbox/h_example_slack")
   expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(params)
   await page.goBack()

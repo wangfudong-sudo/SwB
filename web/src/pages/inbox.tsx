@@ -367,7 +367,7 @@ function ThreadMessage({ item, replyCursor }: { item: ConversationItem; replyCur
   )
 }
 
-function InboxConversation({ handle, search, onBack }: { handle: string; search: string; onBack: OpenConversation }) {
+function InboxConversation({ handle, search, onBack, peek }: { handle: string; search: string; onBack: OpenConversation; peek: boolean }) {
   const { data: session } = useQuery(sessionQuery)
   const client = useQueryClient()
   const actions = useInboxActions()
@@ -390,10 +390,10 @@ function InboxConversation({ handle, search, onBack }: { handle: string; search:
   const root = conversation?.handle
   const csrf = session?.csrf
   useEffect(() => {
-    if (!root || !receiptCursor || !csrf) return
+    if (peek || !root || !receiptCursor || !csrf) return
     void markInboxRead(csrf, [root], { cursor: receiptCursor, count: receiptCount })
       .then(({ updated }) => markInboxCacheRead(client, updated), () => undefined)
-  }, [client, csrf, receiptCount, receiptCursor, root])
+  }, [client, csrf, peek, receiptCount, receiptCursor, root])
   const updatedAt = conversation?.updated_at ?? conversation?.created_at
   const firstMessage = new Map<string, number>()
   for (const item of messages) {
@@ -437,7 +437,7 @@ function InboxConversation({ handle, search, onBack }: { handle: string; search:
         <section aria-labelledby="conversation-title" className="mt-4">
           <div className="flex items-start justify-between gap-2">
             <h2 id="conversation-title" className="text-page-title wrap-anywhere">{displayReference(conversation.title || "Message")}</h2>
-            <RowActions row={conversation} actions={actions} />
+            {!peek && <RowActions row={conversation} actions={actions} />}
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm">
             <Person label={people.from} kind={people.fromKind} avatarUrl={conversation.first_sender?.avatar_url} />
@@ -476,6 +476,7 @@ function InboxConversation({ handle, search, onBack }: { handle: string; search:
 export function InboxPage() {
   const { handle } = useParams()
   const { search, state } = useLocation()
+  const peek = handle !== undefined && new URLSearchParams(search).get("peek") === "1"
   const navigate = useNavigate()
   const list = useRef<HTMLDivElement>(null)
   const position = useRef<{ search: string; top: number }>(null)
@@ -490,10 +491,10 @@ export function InboxPage() {
   useLayoutEffect(() => {
     const previous = previousHandle.current
     previousHandle.current = handle
-    if (handle === previous || !list.current || getComputedStyle(list.current).overflowY === "auto") return
+    if (handle === previous || (!peek && (!list.current || getComputedStyle(list.current).overflowY === "auto"))) return
     if (handle) window.scrollTo(0, 0)
     else if (position.current?.search === search) window.scrollTo(0, position.current.top)
-  }, [handle, search])
+  }, [handle, peek, search])
 
   function open(event: MouseEvent<HTMLAnchorElement>) {
     if (!handle && primaryClick(event)) position.current = { search, top: window.scrollY }
@@ -508,14 +509,16 @@ export function InboxPage() {
 
   return (
     <div className="@container">
-      <div className="min-w-0 @min-inbox-split:grid @min-inbox-split:grid-cols-inbox-split">
-        <div ref={list} className={cn("min-w-0 @container/list @min-inbox-split:block @min-inbox-split:max-h-inbox-pane @min-inbox-split:overflow-y-auto @min-inbox-split:pr-5",
-          handle && "hidden")}>
-          <InboxList active={handle} onOpen={open} />
-        </div>
-        <div className={cn("min-w-0 @min-inbox-split:block @min-inbox-split:max-h-inbox-pane @min-inbox-split:overflow-y-auto @min-inbox-split:border-l @min-inbox-split:pl-5",
+      <div className={cn("min-w-0", !peek && "@min-inbox-split:grid @min-inbox-split:grid-cols-inbox-split")}>
+        {!peek && (
+          <div ref={list} className={cn("min-w-0 @container/list @min-inbox-split:block @min-inbox-split:max-h-inbox-pane @min-inbox-split:overflow-y-auto @min-inbox-split:pr-5",
+            handle && "hidden")}>
+            <InboxList active={handle} onOpen={open} />
+          </div>
+        )}
+        <div className={cn("min-w-0", !peek && "@min-inbox-split:block @min-inbox-split:max-h-inbox-pane @min-inbox-split:overflow-y-auto @min-inbox-split:border-l @min-inbox-split:pl-5",
           !handle && "hidden")}>
-          {handle && <InboxConversation key={handle} handle={handle} search={search} onBack={back} />}
+          {handle && <InboxConversation key={handle} handle={handle} search={peek ? "" : search} onBack={back} peek={peek} />}
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-"""Owner console reads, mounted behind the app's Cloudflare Access check."""
+"""Owner console reads, mounted behind the app's owner authentication."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from .refusals import CSRF_AUDIT_PATHS, OWNER_NOTE_REQUIRED, SIGN_IN_FAILURES
 from .routes import route_audit_name
 from .subject import display_subject
 from .targets import SLUG_RE
+from .task_ledger import TRANSITIONS
 from .visibility import show
 
 _SQLITE_MAX = 2**63 - 1
@@ -786,6 +787,18 @@ async def inbox(request: Request) -> JSONResponse:
                          "conversations": [conversations[row["handle"]] for row in roots], "next_cursor": next_cursor})
 
 
+async def tasks(request: Request) -> JSONResponse:
+    try:
+        limit = _number(request, "limit", 20, 1, 50)
+    except ValueError as exc:
+        return _error(str(exc))
+    state = request.query_params.get("state")
+    if state is not None and state not in TRANSITIONS:
+        return _error("invalid state")
+    core = request.app.state.core
+    return JSONResponse({"tasks": core.inbox.tasks.owner_recent(state=state, limit=limit)})
+
+
 async def conversation(request: Request) -> JSONResponse:
     try:
         cursor = _number(request, "cursor", 0, 0)
@@ -914,6 +927,7 @@ READ_ROUTES = [
     Route("/agents", agents, methods=["GET"]),
     Route("/projects", projects, methods=["GET"]),
     Route("/inbox", inbox, methods=["GET"]),
+    Route("/tasks", tasks, methods=["GET"]),
     Route("/conversations/{handle}", conversation, methods=["GET"]),
     Route("/memory", memory, methods=["GET"]),
     Route("/prompts", prompts, methods=["GET"]),
