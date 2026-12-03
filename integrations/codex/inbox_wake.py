@@ -151,15 +151,18 @@ async def poll(session, args, checkpoint):
     if identity.get("agent") != "codex" or identity.get("auth") != "connect":
         raise WakeError("pairing file must belong to the agent:codex paired client")
 
-    options = {"peek": True, "include_attachment_content": False}
-    previous = None
-    if checkpoint.exists():
-        previous = int(checkpoint.read_text(encoding="utf-8"))
-        options["since_cursor"] = previous
-    batch = await call(session, "inbox", **options)
+    if not checkpoint.exists():
+        head = (await call(session, "inbox_head"))["cursor"]
+        if type(head) is not int or head < 0:
+            raise WakeError("received an invalid inbox head")
+        save_cursor(checkpoint, head)
+        return 0
+
+    previous = int(checkpoint.read_text(encoding="utf-8"))
+    batch = await call(session, "inbox", since_cursor=previous, peek=True, include_attachment_content=False)
     for item in batch["items"]:
         cursor = item["cursor"]
-        if type(cursor) is not int or cursor < 1 or (previous is not None and cursor <= previous):
+        if type(cursor) is not int or cursor <= previous:
             raise WakeError("received an invalid or out-of-order inbox cursor")
         previous = cursor
         if not should_wake(item):
@@ -170,19 +173,38 @@ async def poll(session, args, checkpoint):
         full = await call(session, "get_message", message_id=item["message_id"])
         if not should_wake(full) or any(full.get(k) != item.get(k) for k in ("cursor", "message_id", "handle")):
             raise WakeError("message identity or routing changed since polling")
-        # Claim before spawning. Any crash or ambiguous reply leaves mail for manual recovery
-        # instead of starting the same coding task or sending its reply twice.
+        conversation = item["handle"]
+        claimed = await call(session, "task_claim", conversation=conversation, message_id=item["message_id"])
+        claim = claimed["claim"]
+        if claim in {"cancelled", "answered", "already_read", "already_claimed", "untracked"}:
+            save_cursor(checkpoint, cursor)
+            continue
+        if claim != "claimed":
+            raise WakeError("received an unknown task claim result")
+        task = {"conversation": conversation, "task_id": claimed["task"]["id"]}
+        # Claim and checkpoint before spawning so an ambiguous reply is recovered manually.
         save_cursor(checkpoint, cursor)
         LOG.info("msg_%d starting Codex", cursor)
+        failure = ("failed", "Codex CLI failed.")
         try:
             answer = run_codex(args, full)
-            result = await call(session, "reply", conversation=item["handle"], text=answer, final=True)
+            failure = ("blocked", "Reply delivery could not be confirmed.")
+            result = await call(session, "reply", conversation=conversation, text=answer, final=True)
             if result.get("delivered") is False or result.get("ok") is False:
+                if result.get("status") == "cancelled":
+                    failure = None
                 raise WakeError("reply was not delivered")
+            failure = None
             LOG.info("msg_%d reply sent", cursor)
+            await call(session, "task_update", **task, action="done", progress="Final reply sent.")
             await ack_message(session, item, cursor)
             LOG.info("msg_%d marked read", cursor)
         except Exception as error:
+            if failure is not None:
+                try:
+                    await call(session, "task_update", **task, action=failure[0], progress=failure[1])
+                except Exception as update_error:
+                    LOG.error("msg_%d task update failed (%s)", cursor, diagnostic(update_error))
             LOG.error("msg_%d stopped (%s); check the conversation manually", cursor, diagnostic(error))
             return 1
         break

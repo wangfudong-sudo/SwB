@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .audit import iso
 from .store import Store
+from .task_ledger import TaskLedger
 from .trust import frame_parts, frame_sender, join_parts, neutralize
 
 if TYPE_CHECKING:
@@ -25,6 +26,7 @@ WATCH_DIGEST_LIMIT = 200
 class Inbox:
     def __init__(self, store: Store):
         self.store = store
+        self.tasks = TaskLedger(self)
         self._cond: asyncio.Condition | None = None
         self._last_read: dict[str, float] = {}
         self._waiting: dict[str, int] = {}
@@ -169,10 +171,19 @@ class Inbox:
             sets.append("open = ?")
             args.append(int(open))
         if sets:
+            at = self.store.clock()
             sets.append("updated_at = ?")
-            args.append(self.store.clock())
+            args.append(at)
             guard = " AND (destination != 'mailbox' OR status IS NOT 'cancelled')" if status == "answered" else ""
-            self.store.x(f"UPDATE handles SET {', '.join(sets)} WHERE handle = ?{guard}", [*args, handle])
+            sql = f"UPDATE handles SET {', '.join(sets)} WHERE handle = ?{guard}"
+            if status == "cancelled":
+                def cancel(db: Any) -> None:
+                    db.execute(sql, [*args, handle])
+                    self.tasks.cancel(db, handle, at)
+
+                self.store.tx(cancel)
+            else:
+                self.store.x(sql, [*args, handle])
 
     async def cancel_mailbox(self, handle: str) -> None:
         self.update_handle(handle, status="cancelled", open=False)
@@ -201,6 +212,7 @@ class Inbox:
                 "INSERT INTO inbox(owner, handle, destination, kind, data, at) VALUES (?,?,?,?,?,?)",
                 (h["owner"], h["handle"], h["destination"], kind, json.dumps(data), at),
             ).lastrowid
+            self.tasks.record_dispatch(db, h, item, kind, data, at)
             if kind == "context":
                 return item
             for listener in self.listeners:
@@ -402,6 +414,13 @@ class Inbox:
         """The newest item's cursor: a reader that starts here sees only what arrives next."""
         r = self.store.one("SELECT MAX(id) AS n FROM inbox")
         return int(r["n"] or 0)
+
+    def visible_head(self, owner: str, scopes: tuple[str, ...] | None) -> int:
+        scope, args = self.scope_filter("h.project", scopes)
+        row = self.store.one(f"""SELECT i.id FROM inbox i JOIN handles h ON h.handle = i.handle
+            WHERE i.owner = ? AND json_extract(h.meta, '$.owner_archived') IS NOT 1 AND {scope}
+            ORDER BY i.id DESC LIMIT 1""", (owner, *args))
+        return row["id"] if row else 0
 
     def _cursor(self, reader: str, handle: str | None) -> int:
         r = self.store.one("SELECT cursor FROM inbox_cursors WHERE owner = ? AND handle = ?", (reader, handle or "*"))
