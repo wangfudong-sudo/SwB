@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'rumi/*']
   workflow_dispatch:
     inputs:
       update_visual_snapshots:
