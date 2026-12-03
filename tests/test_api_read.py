@@ -9,7 +9,7 @@ from conftest import CAPTAIN, CAPTAIN2, CAPY_KEY, OWNER, PUBLIC, SERVICE_KEY, ST
 from switchboard.doc_links import rewrite_doc_links
 
 PRIVATE = "fixture-secret-not-owner-console-data"
-READ_PATHS = ("/health", "/routes", "/visibility", "/audit", "/agents", "/projects", "/inbox",
+READ_PATHS = ("/health", "/routes", "/visibility", "/audit", "/agents", "/projects", "/inbox", "/tasks",
               "/conversations/not-found", "/memory", "/prompts", "/prompts/coordinator", "/platforms")
 
 

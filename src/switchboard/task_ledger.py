@@ -86,7 +86,7 @@ class TaskLedger:
     def visible(self, principal: Principal, *, handle: str | None = None, task_id: str | None = None,
                 limit: int = 20) -> list[dict[str, Any]]:
         scope, args = self.inbox.scope_filter("h.project", principal.scopes)
-        where, values = [scope, "json_extract(h.meta, '$.owner_archived') IS NOT 1"], list(args)
+        where, values = [scope], list(args)
         if not principal.is_unrestricted_owner:
             where.append("(t.agent = ? OR (h.destination = 'mailbox' AND h.ref = ?))")
             values.extend((principal.source, principal.source))
@@ -96,9 +96,16 @@ class TaskLedger:
         if task_id is not None:
             where.append("t.id = ?")
             values.append(task_id)
-        order = "t.inbox_id DESC" if handle is not None else "t.updated_at DESC, t.id DESC"
-        rows = self.store.q("SELECT t.* FROM conversation_tasks t JOIN handles h ON h.handle = t.handle WHERE "
-                            + " AND ".join(where) + f" ORDER BY {order} LIMIT ?", (*values, limit))
+        return self._list(where, values, limit=limit, by_dispatch=handle is not None)
+
+    def owner_recent(self, *, state: str | None, limit: int) -> list[dict[str, Any]]:
+        return self._list(["t.state = ?"], [state], limit=limit) if state is not None else self._list([], [], limit=limit)
+
+    def _list(self, where: list[str], values: list[str], *, limit: int, by_dispatch: bool = False) -> list[dict[str, Any]]:
+        order = "t.inbox_id DESC" if by_dispatch else "t.updated_at DESC, t.id DESC"
+        conditions = " AND ".join(["json_extract(h.meta, '$.owner_archived') IS NOT 1", *where])
+        rows = self.store.q(f"SELECT t.* FROM conversation_tasks t JOIN handles h ON h.handle = t.handle "
+                            f"WHERE {conditions} ORDER BY {order} LIMIT ?", (*values, limit))
         return [task_record(row) for row in rows]
 
     def update(self, principal: Principal, handle: str, action: str, *, progress: str | None = None,

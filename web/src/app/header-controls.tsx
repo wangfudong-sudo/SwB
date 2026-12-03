@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Command } from "cmdk"
-import { Command as CommandIcon, FolderKanban, Search } from "lucide-react"
+import { Command as CommandIcon, FolderKanban, ListTodo, Search } from "lucide-react"
 import { Dialog } from "radix-ui"
 import { useNavigate } from "react-router-dom"
 import { PRODUCT_NAME } from "@/app/brand"
@@ -92,6 +92,9 @@ export function CommandMenu() {
                   <FolderKanban aria-hidden className="size-4" /> {name}
                 </Command.Item>
               ))}
+              <Command.Item value="Tasks" keywords={["task board"]} onSelect={() => jump("/tasks")} className={itemClass}>
+                <ListTodo aria-hidden className="size-4" /> Tasks
+              </Command.Item>
             </Command.List>
           </Command>
         </Dialog.Content>

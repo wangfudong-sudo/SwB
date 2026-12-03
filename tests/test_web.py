@@ -18,7 +18,7 @@ def web_dist(tmp_path, monkeypatch):
     return dist
 
 
-@pytest.mark.parametrize("path", ["/", "/agents", "/inbox", "/projects/example?view=routes", "/memory", "/audit", "/tokens", "/settings", "/about",
+@pytest.mark.parametrize("path", ["/", "/agents", "/inbox", "/tasks?state=queued", "/projects/example?view=routes", "/memory", "/audit", "/tokens", "/settings", "/about",
                                   "/agents/client/setup", "/inbox/thread/one"])
 def test_spa_paths_require_owner_and_serve_uncached_shell(make, web_dist, path):
     _, client = make()

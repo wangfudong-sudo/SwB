@@ -387,6 +387,7 @@
   "page:/routines/claim/owner/{registration}": "docs/en/credentials.mdx",
   "page:/routines/claim/{code}": "docs/en/credentials.mdx",
   "page:/settings": "docs/en/first-run.mdx",
+  "page:/tasks": "docs/en/first-run.mdx",
   "page:/tokens": "docs/en/first-run.mdx",
   "prompt:setup-agent-tool": "docs/en/connect.mdx",
   "prompt:setup-amp": "docs/en/connect.mdx",

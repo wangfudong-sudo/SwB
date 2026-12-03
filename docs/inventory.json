@@ -3246,6 +3246,16 @@
     },
     {
       "icon": null,
+      "id": "page:/tasks",
+      "kind": "page",
+      "label": "Tasks",
+      "path": "/tasks",
+      "surfaces": [
+        "console"
+      ]
+    },
+    {
+      "icon": null,
       "id": "page:/tokens",
       "kind": "page",
       "label": "Tokens",

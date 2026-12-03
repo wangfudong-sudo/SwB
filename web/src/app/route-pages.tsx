@@ -14,6 +14,7 @@ function splitPage(importPage: () => Promise<{ default: ComponentType }>) {
 
 const agents = splitPage(() => import("@/pages/agents").then(({ AgentsPage }) => ({ default: AgentsPage })))
 const inbox = splitPage(() => import("@/pages/inbox").then(({ InboxPage }) => ({ default: InboxPage })))
+const tasks = splitPage(() => import("@/pages/tasks").then(({ TasksPage }) => ({ default: TasksPage })))
 const memory = splitPage(() => import("@/pages/memory").then(({ MemoryPage }) => ({ default: MemoryPage })))
 const audit = splitPage(() => import("@/pages/audit").then(({ AuditPage }) => ({ default: AuditPage })))
 const overview = splitPage(() => import("@/pages/overview").then(({ OverviewPage }) => ({ default: OverviewPage })))
@@ -24,15 +25,15 @@ const about = splitPage(() => import("@/pages/about").then(({ AboutPage }) => ({
 const connections = splitPage(() => import("@/pages/connections").then(({ ConnectionsPage }) => ({ default: ConnectionsPage })))
 
 export const {
-  AgentsPage, InboxPage, MemoryPage, AuditPage, OverviewPage, ProjectPage, TokensPage, SettingsPage, AboutPage, ConnectionsPage,
+  AgentsPage, InboxPage, TasksPage, MemoryPage, AuditPage, OverviewPage, ProjectPage, TokensPage, SettingsPage, AboutPage, ConnectionsPage,
 } = {
-  AgentsPage: agents.Page, InboxPage: inbox.Page, MemoryPage: memory.Page, AuditPage: audit.Page,
+  AgentsPage: agents.Page, InboxPage: inbox.Page, TasksPage: tasks.Page, MemoryPage: memory.Page, AuditPage: audit.Page,
   OverviewPage: overview.Page, ProjectPage: project.Page, TokensPage: tokens.Page,
   SettingsPage: settings.Page, AboutPage: about.Page, ConnectionsPage: connections.Page,
 }
 
 const pages = [
-  ["/", overview], ["/agents", agents], ["/tokens", tokens], ["/inbox", inbox],
+  ["/", overview], ["/agents", agents], ["/tokens", tokens], ["/inbox", inbox], ["/tasks", tasks],
   ["/projects", project], ["/memory", memory], ["/audit", audit], ["/settings", settings], ["/about", about],
   ["/connections", connections],
 ] as const
