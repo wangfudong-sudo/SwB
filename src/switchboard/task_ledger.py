@@ -64,20 +64,24 @@ class TaskLedger:
         for row in rows:
             self.record_dispatch(db, row, row["id"], row["kind"], json.loads(row["data"]), row["at"])
 
-    def record_dispatch(self, db: Any, handle: Any, cursor: int, kind: str, data: dict[str, Any], at: float) -> None:
+    def record_dispatch(self, db: Any, handle: Any, cursor: int, kind: str, data: dict[str, Any], at: float) -> str | None:
         agent = handle["owner"]
         sender = data.get("from")
         if not agent or data.get("in_reply_to") or (isinstance(sender, dict) and sender.get("agent") == agent):
-            return
+            return None
         mailbox = kind == "message" and handle["destination"] == "mailbox"
         direct_event = (kind in {"telegram_event", "slack_event", "discord_event"}
                         and data.get("trust") == "owner" and data.get("addressed_to_us") is True
                         and data.get("target_kind") == "agent" and data.get("target") in (agent, f"agent:{agent}"))
         if mailbox or direct_event:
-            db.execute("""INSERT INTO conversation_tasks(handle, id, inbox_id, agent, state, created_at, updated_at)
+            task_id = "task_" + secrets.token_hex(12)
+            inserted = db.execute("""INSERT INTO conversation_tasks(handle, id, inbox_id, agent, state, created_at, updated_at)
                 SELECT handle, ?, ?, owner, 'queued', ?, ? FROM handles
                 WHERE handle = ? AND owner = ? AND status IS NOT 'cancelled'
-                ON CONFLICT(handle, inbox_id) DO NOTHING""", ("task_" + secrets.token_hex(12), cursor, at, at, handle["handle"], agent))
+                ON CONFLICT(handle, inbox_id) DO NOTHING""", (task_id, cursor, at, at, handle["handle"], agent))
+            if inserted.rowcount:
+                return task_id
+        return None
 
     def cancel(self, db: Any, handle: str, at: float) -> None:
         db.execute("""UPDATE conversation_tasks SET state = 'cancelled', updated_at = ?

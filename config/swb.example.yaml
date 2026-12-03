@@ -20,6 +20,16 @@ version: 2
 turn_cap: 200
 stuck_handle_s: 900
 
+# Notify a receiver after a new dispatch is recorded. For local testing, HTTP loopback URLs also work.
+# webhooks:
+#   enabled: false
+#   subscriptions:
+#     - name: dispatch-receiver
+#       url: https://hooks.example.com/dispatch
+#       events: [dispatch]
+#       agents: [agent:codex]             # omit to receive events for all agents
+#       secret: SWB_DISPATCH_SIGNING_KEY  # name of an environment variable
+
 updates:
   automatic: true
   channel: stable

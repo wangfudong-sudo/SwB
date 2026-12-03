@@ -31,6 +31,7 @@ class Inbox:
         self._last_read: dict[str, float] = {}
         self._waiting: dict[str, int] = {}
         self.owner_delivery: OwnerDelivery
+        self.on_dispatch: Callable[[str], None] | None = None
         self.listeners: list[Callable[[str, int, str, str, dict[str, Any], float], None]] = []
         self.cursor_listeners: list[Callable[[str], None]] = []
 
@@ -212,7 +213,12 @@ class Inbox:
                 "INSERT INTO inbox(owner, handle, destination, kind, data, at) VALUES (?,?,?,?,?,?)",
                 (h["owner"], h["handle"], h["destination"], kind, json.dumps(data), at),
             ).lastrowid
-            self.tasks.record_dispatch(db, h, item, kind, data, at)
+            task_id = self.tasks.record_dispatch(db, h, item, kind, data, at)
+            if task_id is not None and self.on_dispatch is not None:
+                try:
+                    self.on_dispatch(task_id)
+                except Exception as exc:
+                    log.error("Could not schedule dispatch webhook (%s)", type(exc).__name__)
             if kind == "context":
                 return item
             for listener in self.listeners:
