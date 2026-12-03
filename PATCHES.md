@@ -43,6 +43,13 @@
 
 Rebase 到官方 1.1.2 时核对新版 Telegram 接收流程的附件能力、Owner 路由、话题与 update 去重。该版本默认关闭 Telegram 文件接收。迁移时把有界下载和附件投递接入现有轮询，并重跑 `tests/test_telegram.py` 与信箱附件回归。实机验收先比较信箱附件的 SHA-256，再检查接收 agent 能否实际看到照片。
 
+## 第四单 CI 与唤醒适配器
+
+- `.github/workflows/ci.yml` 的 PR 触发目标为 `rumi/main`，push 触发为单层 `rumi/*` 分支。沿用原测试套件和手动运行入口。
+- [Codex 轮询件](integrations/codex/README.md) 包含脚本、LaunchAgent 与安装验收步骤。使用既有配对凭据，按可信发送者和投递目标筛选，用本地游标防止重复启动，回复成功后按会话标记已读。Mac 实测由 Rumi 执行。
+- [Claude Routine 准备包](integrations/claude/README.md) 包含配置片段和机主操作步骤，等待机主建 Routine 与 Rumi 验收。
+- Muse 继续使用已通的 hook。ChatGPT 的 dots 推送由平台任务服务拒绝，继续使用口令「SwB 查看信箱」。
+
 ## 回归验证
 
 在仓库根目录运行以下两条命令。

@@ -1,0 +1,67 @@
+# 在 macOS 上轮询唤醒 Codex
+
+LaunchAgent 每 30 秒检查一次 `agent:codex` 信箱。收到机主可信、直接发给 Codex 的新任务时，在指定工作区运行非交互式 Codex CLI。轮询件把最终答复发回原会话，再仅标记已处理的那条消息。扇出副本、未明确寻址的平台消息、外部来信和任务回复维持原有已读状态。
+
+## 安装
+
+在 Mac 桌面以同一账户执行。先用 `codex login status` 确认登录，并备好支持 `codex exec --ephemeral --output-last-message` 的 CLI。选定一个允许 Codex 处理受托任务的 Git 工作区。
+
+填入既有的 `agent:codex` 配对凭据文件路径。文件使用 [SwB 配对回执格式](https://swb.one/docs/setup/mcp-client)，轮询件读取 `key` 和 `mcp_url` 并校验配对身份。文件由当前账户持有且权限为 `0600`。若尚无专用凭据，按配对指南将该身份的配对回执直接保存在机主选定的私有位置。plist 只记录文件路径。
+
+在包含本交付件的 checkout 根目录运行以下命令，将工作区和凭据路径替换成实际绝对路径。
+
+```bash
+install_checkout="$(pwd -P)"
+workspace="/absolute/path/to/allowed/git/workspace"
+pairing_file="/absolute/path/to/existing/codex-pairing.json"
+codex_cli="$(command -v codex)"
+state_dir="$HOME/Library/Application Support/SwB/CodexInbox"
+label="uk.relaynest.swb.codex-inbox"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+
+umask 077
+mkdir -p "$HOME/Library/LaunchAgents" "$state_dir"
+chmod 700 "$state_dir"
+UV_PROJECT_ENVIRONMENT="$state_dir/venv" uv sync --locked --no-install-project
+swb_python="$state_dir/venv/bin/python"
+
+"$swb_python" - "$install_checkout" "$workspace" "$pairing_file" "$codex_cli" "$state_dir" "$plist" <<'PY'
+import os
+import plistlib
+import sys
+from pathlib import Path
+
+checkout, workspace, pairing_file, codex, state, destination = map(Path, sys.argv[1:])
+source = checkout / "integrations/codex"
+with (source / "uk.relaynest.swb.codex-inbox.plist").open("rb") as file:
+    plist = plistlib.load(file)
+values = {
+    "__PYTHON__": sys.executable,
+    "__SCRIPT__": str(source / "inbox_wake.py"),
+    "__CODEX__": str(codex),
+    "__WORKSPACE__": str(workspace),
+    "__PAIRING_FILE__": str(pairing_file),
+    "__STATE_DIR__": str(state),
+}
+if any(not Path(value).is_absolute() for value in values.values()):
+    raise SystemExit("Set absolute paths for workspace, Codex and the pairing file.")
+plist["ProgramArguments"] = [values.get(value, value) for value in plist["ProgramArguments"]]
+plist["EnvironmentVariables"]["PATH"] = str(codex.parent) + ":" + os.environ["PATH"]
+plist["StandardOutPath"] = plist["StandardErrorPath"] = str(state / "poll.log")
+with destination.open("wb") as file:
+    plistlib.dump(plist, file)
+destination.chmod(0o600)
+PY
+
+/usr/bin/plutil -lint "$plist"
+launchctl bootstrap "gui/$(id -u)" "$plist"
+launchctl print "gui/$(id -u)/$label"
+```
+
+## 验收、日志与停用
+
+- 首次启动从 SwB 当前的未读位置开始。验收时使用隔离实例、专门的测试信和测试工作区。发测试信至 `agent:codex`，要求用固定文本回复。原会话应收到答复，日志应只出现一次 `starting Codex` 和一次 `marked read`。
+- 验证投给其他目标的扇出副本仍保留在信箱，且无对应启动日志。在测试配置下使用返回非零的 CLI，验证日志记录失败、原信保持未读，后续轮询跳过同一封。
+- 日志在 `~/Library/Application Support/SwB/CodexInbox/poll.log`。状态目录只对同一账户开放。子进程原始输出和邮件正文不写入日志。附件在一次处理结束时清除。进程被强制杀死后若留下 `task-*` 临时目录，可停用后清理。
+- 轮询件先持久化本地游标再启动 CLI。进程意外退出、回复结果不明或确认已读失败时，先在 SwB 查看原会话，再手工处理该邮件。若同一会话还有更早的未读邮件，轮询件留下本次已回复邮件供人工标记，避免一并标读旧信。服务重启保留游标，避免重放。一个信箱建议只运行一份轮询件。
+- 运行 `launchctl bootout "gui/$(id -u)/uk.relaynest.swb.codex-inbox"` 停止轮询。要停用后续登录时的自动加载，将该 plist 移出 `~/Library/LaunchAgents`。配置升级先 bootout，再 bootstrap。

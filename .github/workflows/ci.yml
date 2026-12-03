@@ -2,7 +2,11 @@ name: CI
 
 on:
   pull_request:
+    branches:
+      - rumi/main
   push:
+    branches:
+      - 'rumi/*'
   workflow_dispatch:
     inputs:
       update_visual_snapshots:

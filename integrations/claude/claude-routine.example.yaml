@@ -1,0 +1,10 @@
+# 由 Rumi 在机主完成准备和验收后合并到 SwB 实例配置。
+blocks:
+  claude-routine:
+    routines:
+      trio-collab-claude:
+        routine_id: "" # 填入 Fire URL 中的 trig_… 编号。
+        token_env: SWB_TRIO_COLLAB_CLAUDE_ROUTINE_TOKEN # 从服务既有凭据存储注入触发令牌。
+        agent: claude
+        kind: project
+        project: trio-collab
