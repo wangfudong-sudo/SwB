@@ -70,3 +70,7 @@ launchctl print "gui/$(id -u)/$label"
 - 日志在 `~/Library/Application Support/SwB/CodexInbox/poll.log`。状态目录只对同一账户开放。子进程原始输出和邮件正文不写入日志。附件在一次处理结束时清除。进程被强制杀死后若留下 `task-*` 临时目录，可停用后清理。
 - 轮询件先持久化本地游标再启动 CLI。进程意外退出、回复结果不明或确认已读失败时，先在 SwB 查看原会话，再手工处理该邮件。若同一会话还有更早的未读邮件，轮询件留下本次已回复邮件供人工标记，避免一并标读旧信。服务重启保留游标，避免重放。一个信箱建议只运行一份轮询件。
 - 运行 `launchctl bootout "gui/$(id -u)/uk.relaynest.swb.codex-inbox"` 停止轮询。要停用后续登录时的自动加载，将该 plist 移出 `~/Library/LaunchAgents`。配置升级先 bootout，再 bootstrap。
+
+## 第八单隔离收据试点
+
+`codex + swb-fork` 新任务包含固定 `receipt`，完成时轮询件把 final reply 的 handle 传给 `task_update(result_handle=...)`。服务端验证实际回复记录，投递/收据失败保持 blocked；读信证据由持久化游标独立提供。字段、20 个验收样例、已知传输测试限制及人工追问基线采集见 [试点说明](../../docs/pilots/task-receipt/README.md)。本交付不自动启用生产实例。

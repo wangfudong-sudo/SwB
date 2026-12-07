@@ -194,9 +194,11 @@ async def poll(session, args, checkpoint):
                 if result.get("status") == "cancelled":
                     failure = None
                 raise WakeError("reply was not delivered")
-            failure = None
+            failure = ("blocked", "Final reply sent but completion receipt could not be recorded.")
             LOG.info("msg_%d reply sent", cursor)
-            await call(session, "task_update", **task, action="done", progress="Final reply sent.")
+            completion = {"result_handle": result.get("handle")} if "receipt" in claimed["task"] else {}
+            await call(session, "task_update", **task, action="done", progress="Final reply sent.", **completion)
+            failure = None
             await ack_message(session, item, cursor)
             LOG.info("msg_%d marked read", cursor)
         except Exception as error:
