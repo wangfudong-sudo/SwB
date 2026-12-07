@@ -100,7 +100,7 @@ async def test_dispatch_filters_agents_and_skips_invalid_subscriptions(amake, re
     assert "X-SwB-Signature" not in headers
     assert event["handle"] == sent["handle"]
     assert event["title"] is None
-    assert event["text_preview"] == "Check the rollout…"
+    assert event["text_preview"] == "Check the…"
     assert "Check the rollout." not in body.decode()
     assert "Skipping webhooks.subscriptions #2" in caplog.text
     assert "Skipping webhooks.subscriptions #3" in caplog.text
@@ -112,13 +112,13 @@ async def test_dispatch_scrubs_credential_text_and_omits_system_notices(amake, r
     core, client = await amake(config(subscription(url + "/202")))
     await send(client, text="配对码 ABCDE-FGHJK", title="Authorization: Bearer pasted-test-value")
     adjacent_key = "swb_fixture-key"
-    second = await send(client, text=f"甲{adjacent_key}乙请处理。", title="处理测试")
+    second = await send(client, text=f"甲{adjacent_key}乙请处理。核对内容后回信给我。", title="处理测试")
     core.delivery_notice("test-notice", "claude", NoticeTitle("test", "Test notice"),
                          "Agent notice.", "Owner notice.", wake=False)
     await finished(core)
     events = {json.loads(body)["handle"]: body for _, _, body in requests}
     second_body = events.pop(second["handle"])
-    assert json.loads(second_body)["text_preview"] == "甲[redacted]乙请处理…"
+    assert "[redacted]" in json.loads(second_body)["text_preview"]
     assert adjacent_key not in second_body.decode()
     body, = events.values()
     assert json.loads(body)["title"] is None
@@ -137,9 +137,29 @@ async def test_preview_summarizes_message_inside_trust_frame(amake, receiver):
     (_, _, body), = requests
     event = json.loads(body)
     assert event["handle"] == sent["handle"]
-    assert event["text_preview"] == "Read the confidential brief…"
+    assert event["text_preview"] == "Read the confi…"
     assert event["title"] is None and message not in body.decode()
     assert "swb-untrusted" not in body.decode()
+
+
+@pytest.mark.parametrize(("message", "title", "preview"), [
+    ("私下确认…", None, "私下…"),
+    ("……", None, ""),
+    ("好", None, ""),
+    ("先核对\n再回复", "提醒：先核对 再回复", "先核对…"),
+    ("先核对。再回复。完。" * 50, None, "先核对。再回复。完。" * 25 + "…"),
+])
+async def test_dispatch_omits_short_body_from_preview_and_title(amake, receiver, message, title, preview):
+    url, requests, _ = receiver
+    core, client = await amake(config(subscription(url + "/202")))
+    sent = await send(client, text=message, **({"title": title} if title else {}))
+    await finished(core)
+    (_, _, body), = requests
+    event = json.loads(body)
+    assert event["handle"] == sent["handle"]
+    assert event["text_preview"] == preview
+    assert len(preview) < len(message)
+    assert event["title"] is None
 
 
 async def test_dispatch_retries_three_times_and_recovers_independently(amake, receiver, monkeypatch, caplog):

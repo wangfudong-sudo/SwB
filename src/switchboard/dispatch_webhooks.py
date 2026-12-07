@@ -161,11 +161,20 @@ class DispatchWebhooks:
             raw_text = message if closed else ""
         raw_text = raw_text.strip()
         safe_text = self._safe_text(raw_text).strip()
-        # Even a short dispatch is summarized. An inferred title must not reproduce the omitted text.
-        preview = safe_text[:min(PREVIEW_LIMIT - 1, max(0, len(safe_text) - 1))].rstrip()
+        body_length = min(len(raw_text), len(safe_text))
+        preview_limit = PREVIEW_LIMIT - 1  # Reserve one character for the ellipsis.
+        if body_length <= PREVIEW_LIMIT:
+            # Leave out at least half of a short body and keep the preview shorter even with the ellipsis.
+            preview_limit = max(0, min(body_length // 2, body_length - 2))
+        preview = safe_text[:preview_limit].rstrip()
         title = row["title"]
-        if title and (not raw_text or title == display_subject(None, raw_text, "") or raw_text in title):
-            title = None
+        if title:
+            inferred_title = display_subject(None, raw_text, "")
+            plain_body = display_subject(raw_text, None, "")
+            if not raw_text or title == inferred_title or raw_text in title or (
+                plain_body and plain_body.casefold() in title.casefold()
+            ):
+                title = None
         sender_name = sender.get("agent") or sender.get("user_name") or sender.get("label") or sender.get("kind") or ""
         body = json.dumps({
             "event": "dispatch", "handle": row["handle"], "task_id": task_id, "agent": row["agent"],
