@@ -5256,6 +5256,7 @@
         "action",
         "conversation",
         "progress",
+        "result_handle",
         "task_id"
       ],
       "kind": "tool",

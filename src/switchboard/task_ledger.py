@@ -26,6 +26,7 @@ TRANSITIONS = {
 
 def task_record(row: Any) -> dict[str, Any]:
     return {
+        **({"receipt": json.loads(row["receipt"])} if row["receipt"] else {}),
         **{field: row[field] for field in ("id", "handle", "agent", "state", "progress")},
         "created_at": iso(row["created_at"]),
         "updated_at": iso(row["updated_at"]),
@@ -40,6 +41,9 @@ class TaskLedger:
 
     def _initialize(self, db: Any) -> None:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_tasks'").fetchone():
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(conversation_tasks)")}
+            if "receipt" not in columns:
+                db.execute("ALTER TABLE conversation_tasks ADD COLUMN receipt TEXT")
             return
         db.execute("""CREATE TABLE conversation_tasks (
             handle TEXT NOT NULL REFERENCES handles(handle),
@@ -48,6 +52,7 @@ class TaskLedger:
             agent TEXT NOT NULL,
             state TEXT NOT NULL CHECK(state IN ('queued', 'working', 'blocked', 'done', 'failed', 'cancelled')),
             progress TEXT,
+            receipt TEXT,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL,
             PRIMARY KEY(handle, inbox_id)
@@ -80,10 +85,19 @@ class TaskLedger:
                 WHERE handle = ? AND owner = ? AND status IS NOT 'cancelled'
                 ON CONFLICT(handle, inbox_id) DO NOTHING""", (task_id, cursor, at, at, handle["handle"], agent))
             if inserted.rowcount:
+                project = db.execute("SELECT project FROM handles WHERE handle = ?", (handle["handle"],)).fetchone()["project"]
+                if agent == "codex" and project == "swb-fork":
+                    receipt = {"version": 1, "assigned_to": agent, "message_id": f"msg_{cursor}",
+                               "claims": [], "blocks": [], "terminal": None}
+                    db.execute("UPDATE conversation_tasks SET receipt = ? WHERE id = ?", (json.dumps(receipt), task_id))
                 return task_id
         return None
 
     def cancel(self, db: Any, handle: str, at: float) -> None:
+        for row in db.execute("SELECT * FROM conversation_tasks WHERE handle = ? AND receipt IS NOT NULL AND state IN ('queued', 'working', 'blocked')", (handle,)):
+            receipt = json.loads(row["receipt"])
+            receipt["terminal"] = {"state": "cancelled", "at": iso(at), "reason": "Conversation cancelled.", "result_handle": None}
+            db.execute("UPDATE conversation_tasks SET receipt = ? WHERE id = ?", (json.dumps(receipt), row["id"]))
         db.execute("""UPDATE conversation_tasks SET state = 'cancelled', updated_at = ?
             WHERE handle = ? AND state IN ('queued', 'working', 'blocked')""", (at, handle))
 
@@ -110,10 +124,25 @@ class TaskLedger:
         conditions = " AND ".join(["json_extract(h.meta, '$.owner_archived') IS NOT 1", *where])
         rows = self.store.q(f"SELECT t.* FROM conversation_tasks t JOIN handles h ON h.handle = t.handle "
                             f"WHERE {conditions} ORDER BY {order} LIMIT ?", (*values, limit))
-        return [task_record(row) for row in rows]
+        return [self._record(row) for row in rows]
+
+    def _record(self, row: Any) -> dict[str, Any]:
+        record = task_record(row)
+        if "receipt" in record:
+            # Evidence queries never read/ack mail or alter a heartbeat.
+            cursor = self.store.one("""SELECT MAX(cursor) AS cursor FROM inbox_cursors
+                WHERE owner = ? AND handle IN ('*', ?)""", (row["agent"], row["handle"]))["cursor"]
+            record["receipt"]["read_evidence"] = ({"cursor": cursor, "message_id": f"msg_{row['inbox_id']}"}
+                                                       if cursor is not None and cursor >= row["inbox_id"] else None)
+            replies = self.store.q("""SELECT id, handle, at FROM inbox WHERE id > ?
+                AND json_extract(data, '$.in_reply_to') = ? AND json_extract(data, '$.from.agent') = ?
+                ORDER BY id""", (row["inbox_id"], row["handle"], row["agent"]))
+            record["receipt"]["reply_evidence"] = [{"message_id": f"msg_{r['id']}", "handle": r["handle"], "at": iso(r["at"])} for r in replies]
+        return record
 
     def update(self, principal: Principal, handle: str, action: str, *, progress: str | None = None,
-               message_id: str | None = None, task_id: str | None = None) -> dict[str, Any]:
+               message_id: str | None = None, task_id: str | None = None,
+               result_handle: str | None = None) -> dict[str, Any]:
         scope, args = self.inbox.scope_filter("h.project", principal.scopes)
 
         def write(db: Any) -> dict[str, Any]:
@@ -154,8 +183,31 @@ class TaskLedger:
                 raise ValueError(f"cannot apply {action} to a {state} task")
             next_state = state if action == "progress" else action
             note = task["progress"] if progress is None else neutralize(progress.strip())
-            changed = db.execute("""UPDATE conversation_tasks SET state = ?, progress = ?, updated_at = ?
-                WHERE id = ? RETURNING *""", (next_state, note, self.store.clock(), task["id"])).fetchone()
+            at = self.store.clock()
+            receipt = json.loads(task["receipt"]) if task["receipt"] else None
+            if receipt is not None:
+                if action in {"blocked", "failed"} and not (progress and progress.strip()):
+                    raise ValueError(f"{action} requires a reason")
+                if action == "working":
+                    receipt["claims"].append({"by": principal.source, "at": iso(at)})
+                if action == "blocked":
+                    receipt["blocks"].append({"reason": note, "at": iso(at)})
+                if action == "done":
+                    evidence = db.execute("""SELECT i.id FROM inbox i WHERE i.handle = ? AND i.id > ?
+                        AND json_extract(i.data, '$.in_reply_to') = ?
+                        AND json_extract(i.data, '$.from.agent') = ?
+                        AND json_extract(i.data, '$.final') = 1
+                        AND length(trim(json_extract(i.data, '$.text'))) > 0
+                        AND NOT EXISTS (SELECT 1 FROM conversation_tasks t WHERE t.id != ?
+                            AND json_extract(t.receipt, '$.terminal.result_handle') = i.handle)
+                        LIMIT 1""", (result_handle, task["inbox_id"], handle, principal.source, task["id"])).fetchone()
+                    if evidence is None:
+                        raise ValueError("done requires a verifiable final reply result_handle for this dispatch")
+                if action in {"done", "failed"}:
+                    receipt["terminal"] = {"state": action, "at": iso(at), "by": principal.source,
+                                           "reason": note, "result_handle": result_handle if action == "done" else None}
+            changed = db.execute("""UPDATE conversation_tasks SET state = ?, progress = ?, updated_at = ?, receipt = ?
+                WHERE id = ? RETURNING *""", (next_state, note, at, json.dumps(receipt) if receipt is not None else None, task["id"])).fetchone()
             return {"task": task_record(changed), **({"claim": "claimed"} if message_id is not None else {})}
 
         return self.store.tx(write)
