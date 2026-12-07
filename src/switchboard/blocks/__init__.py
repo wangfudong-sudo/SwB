@@ -266,6 +266,10 @@ class Block:
     def routine_targets(self) -> list[dict[str, Any]]:
         return []
 
+    def routine_webhook_urls(self) -> tuple[str, ...]:
+        """Receiver URLs reserved by this block's provider-specific wake protocol."""
+        return ()
+
     def routine_agent(self, address: Address) -> str | None:
         return None
 

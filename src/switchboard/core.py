@@ -41,6 +41,7 @@ from .config import Config, migrate_instance_db, Instance, load_config, retired_
 from .connect import AGENT_RE, Connections
 from .delivery_health import (WAKE_REASONS, close_legacy_deliveries, compact_pickups, delivery_notice_texts, reader_paths,
                               stuck_handles as find_stuck_handles, uncollected_wake_failures, unroutable_reason, waiting_note)
+from .dispatch_webhooks import DispatchWebhooks
 from .env import env_value
 from .hook_wake import HookWake
 from .i18n import format_number, owner_locale
@@ -268,6 +269,9 @@ class Switchboard:
                 self._on_demand[use] = block_type(self, {})
         for b in self.blocks.values():
             b.bind()
+        self.dispatch_webhooks = DispatchWebhooks(self)
+        if self.dispatch_webhooks.subscriptions:
+            self.inbox.on_dispatch = self.dispatch_webhooks.schedule
         self._seed_routes(self.cfg.routes)
 
     def block_config(self, name: str, sec: dict[str, Any]) -> dict[str, Any]:
@@ -667,6 +671,7 @@ class Switchboard:
             t.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self.dispatch_webhooks.aclose()
         if self._avatar_http is not None:
             await self._avatar_http.aclose()
         for b in reversed(list(self.blocks.values())):

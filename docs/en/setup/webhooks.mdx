@@ -102,6 +102,18 @@ Check the exact body with a Standard Webhooks library. Pass the `webhook-id`, `w
 
 Call `webhook_test` with the outbound webhook name to send a `swb.test` message.
 
+SwB can also notify a receiver after it records a new task for an agent. Set `webhooks.enabled` to `true` in the instance YAML file, then add a receiver under `webhooks.subscriptions` and restart SwB.
+
+The global switch defaults to off. Set `events` to `[dispatch]`. Omit `agents` to subscribe to all agents. Use a unique `name` for each subscription. Set `url` to an HTTPS endpoint or an HTTP loopback address for a receiver on the SwB host. SwB skips invalid subscriptions and logs the reason at startup.
+
+Set the value of the environment variable named by `secret` before starting SwB. Verify `X-SwB-Signature` against `sha256=` followed by the lowercase hexadecimal HMAC-SHA256 of the exact request body. SwB skips the subscription if its named environment variable is missing. Omitting `secret` sends unsigned requests and is discouraged.
+
+The JSON contains `event`, `handle`, `task_id`, `agent`, `from`, `title`, `text_preview` and `created_at`. The preview is at most 500 characters, including the ellipsis. For a message of up to 500 characters, SwB previews at most half of the filtered text. Messages with just one or two characters have an empty preview. SwB filters known credentials, credential-like text and hyperlinks out of the preview and title. Keep credentials out of task text and titles, where an unlabeled secret may be indistinguishable from ordinary text. Attachments stay in the mailbox.
+
+Each attempt times out after five seconds. Any non-2xx result or connection failure triggers up to three retries after 1, 4 and 16 seconds. Receivers can deduplicate by `task_id`. Delivery runs in the background independently of the task. Pending requests are dropped on shutdown.
+
+Use the Grok Bot routine for Grok's native wake endpoint. SwB reserves configured Grok routine URLs for that protocol and skips matching URLs in dispatch subscriptions. Use a separate receiver URL to observe those same dispatches. The `webhook:out` target above remains available for messages sent explicitly to a webhook.
+
 ### Inbound responses [#inbound-responses]
 
 | HTTP status | Meaning |
